@@ -1,0 +1,180 @@
+import SwiftUI
+
+struct NotchSurfaceContainerView: View {
+    @ObservedObject var notchViewModel: NotchViewModel
+    @ObservedObject var settingsViewModel: SettingsViewModel
+    
+    var body: some View {
+        notchSurface
+            .overlay {
+                contentOverlayWrapped
+            }
+            .overlay(alignment: .top) {
+                if settingsViewModel.application.isLiquidGlassEnabled,
+                   !notchViewModel.isDynamicIsland,
+                   notchViewModel.presentedNotchSize.height > notchViewModel.notchModel.baseHeight + 20 {
+                    RoundedRectangle(cornerRadius: notchViewModel.interactiveCornerRadius.top, style: .continuous)
+                        .fill(.black)
+                        .frame(width: notchViewModel.notchModel.baseWidth, height: notchViewModel.notchModel.baseHeight)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .allowsHitTesting(false)
+                }
+                if notchViewModel.isDynamicIsland,
+                   notchViewModel.notchModel.baseWidth > 0,
+                   notchViewModel.notchModel.baseHeight > 0 {
+                    DynamicIslandShape(cornerRadius: notchViewModel.notchModel.baseHeight * 0.5)
+                        .fill(.black)
+                        .frame(width: notchViewModel.notchModel.baseWidth, height: notchViewModel.notchModel.baseHeight)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+    
+    @ViewBuilder
+    private var notchSurface: some View {
+        let isDynamicIsland = notchViewModel.isDynamicIsland
+        NotchBackgroundSurface(
+            topCornerRadius: notchViewModel.interactiveCornerRadius.top,
+            bottomCornerRadius: notchViewModel.interactiveCornerRadius.bottom,
+            isDynamicIsland: isDynamicIsland,
+            dynamicIslandCornerRadius: notchViewModel.dynamicIslandCornerRadius,
+            strokeColor: shouldShowStroke ? visibleStrokeColor : .clear,
+            height: notchViewModel.interactiveNotchSize.height,
+            baseWidth: notchViewModel.notchModel.baseWidth,
+            baseHeight: notchViewModel.notchModel.baseHeight,
+            liquidGlassEnabled: settingsViewModel.application.isLiquidGlassEnabled,
+            liquidGlassTint: settingsViewModel.application.liquidGlassTint
+        )
+        .shadow(
+            color: (notchViewModel.presentedNotchSize.height >= notchViewModel.notchModel.baseHeight + 30)
+            ? .black.opacity(0.2) : .clear, radius: 20
+        )
+        .scaleEffect(
+            x: shouldApplyPressScale ? notchViewModel.pressScale : 1,
+            y: shouldApplyPressScale ? notchViewModel.pressScale : 1,
+            anchor: isDynamicIsland ? .center : .top
+        )
+        .scaleEffect(
+            notchViewModel.collapseScale,
+            anchor: notchViewModel.isDynamicIsland ? .center : .top
+        )
+    }
+    
+    @ViewBuilder
+    private var contentOverlayWrapped: some View {
+        let isDynamicIsland = notchViewModel.isDynamicIsland
+        let presentedSize = notchViewModel.presentedNotchSize
+        if notchViewModel.isDynamicIsland {
+            contentOverlay
+                .environment(\.isNotchlessScreen, true)
+                .frame(width: presentedSize.width, height: presentedSize.height)
+                .mask {
+                    DynamicIslandShape(
+                        cornerRadius: max(0, notchViewModel.dynamicIslandCornerRadius - 2)
+                    )
+                    .padding(.horizontal, 2)
+                    .padding(.vertical, 2)
+                        .scaleEffect(
+                            x: shouldApplyPressScale ? notchViewModel.pressScale : 1,
+                            y: shouldApplyPressScale ? notchViewModel.pressScale : 1,
+                            anchor: isDynamicIsland ? .center : .top
+                        )
+                        .scaleEffect(
+                            notchViewModel.collapseScale,
+                            anchor: notchViewModel.isDynamicIsland ? .center : .top
+                        )
+                }
+        } else {
+            contentOverlay
+                .environment(\.isNotchlessScreen, false)
+                .frame(width: presentedSize.width, height: presentedSize.height)
+                .mask {
+                    NotchShape(
+                        topCornerRadius: max(0, notchViewModel.interactiveCornerRadius.top - 2),
+                        bottomCornerRadius: max(0, notchViewModel.interactiveCornerRadius.bottom - 2)
+                    )
+                    .padding(.horizontal, 5)
+                    .padding(.bottom, 3)
+                    .scaleEffect(
+                        x: shouldApplyPressScale ? notchViewModel.pressScale : 1,
+                        y: shouldApplyPressScale ? notchViewModel.pressScale : 1,
+                        anchor: isDynamicIsland ? .center : .top
+                    )
+                    .scaleEffect(
+                        notchViewModel.collapseScale,
+                        anchor: notchViewModel.isDynamicIsland ? .center : .top
+                    )
+                }
+        }
+    }
+    
+    @ViewBuilder
+    private var contentOverlay: some View {
+        if let content = notchViewModel.displayedContent {
+            renderedContentView(for: content)
+                .scaleEffect(
+                    x: shouldApplyPressScale ? notchViewModel.pressScale : 1,
+                    y: shouldApplyPressScale ? notchViewModel.pressScale : 1,
+                    anchor: notchViewModel.isDynamicIsland ? .center : .top
+                )
+                .scaleEffect(
+                    notchViewModel.collapseScale,
+                    anchor: notchViewModel.isDynamicIsland ? .center : .top
+                )
+
+                .resizeAwareBlur(
+                    size: notchViewModel.interactiveNotchSize,
+                    baseSize: notchViewModel.displayedBaseNotchSize,
+                    baseHeight: notchViewModel.notchModel.baseHeight,
+                    anchor: .center,
+                    isResizeEffectEnabled: content.usesContentResizeEffect,
+                    interactiveBlur: notchViewModel.contentResizeBlurRadius,
+                    interactiveOpacity: notchViewModel.contentResizeOpacity,
+                    swipeProgress: notchViewModel.easedSwipeStretchProgress,
+                    swipeInteraction: notchViewModel.swipeInteraction
+                )
+                .id(notchViewModel.displayedPresentationID)
+                .transition(
+                    notchViewModel.contentTransition(
+                        notchWidth: notchViewModel.presentedNotchSize.width,
+                        notchHeight: notchViewModel.presentedNotchSize.height,
+                        baseWidth: notchViewModel.notchModel.baseWidth,
+                        baseHeight: notchViewModel.notchModel.baseHeight,
+                        isExpandedPresentation: notchViewModel.isDisplayingExpandedLiveActivity
+                    )
+                )
+        }
+    }
+    
+    @MainActor
+    @ViewBuilder
+    private func renderedContentView(for content: NotchContentProtocol) -> some View {
+        Group {
+            if notchViewModel.isDisplayingExpandedLiveActivity {
+                content.expandedView()
+            } else {
+                content.compactView()
+            }
+        }
+        .id(content.id)
+        .environment(\.onScrubbingChanged) { [weak notchViewModel] isScrubbing in
+            notchViewModel?.isScrubbingContent = isScrubbing
+            notchViewModel?.isHoveringScrollableContent = isScrubbing
+        }
+    }
+    
+    private var shouldApplyPressScale: Bool {
+        notchViewModel.shouldApplyPressScale
+    }
+    
+    private var visibleStrokeColor: Color {
+        let strokeOpacity = settingsViewModel.application.notchStrokeOpacity
+        let baseColor = notchViewModel.displayedContent?.strokeColor ?? notchViewModel.cachedStrokeColor
+        return baseColor.opacity(strokeOpacity)
+    }
+    
+    private var shouldShowStroke: Bool {
+        let isStrokeEnabled = settingsViewModel.application.isShowNotchStrokeEnabled || notchViewModel.displayedContent?.id == NotchContentRegistry.NotchSize.strokeOpacity.id
+        return isStrokeEnabled && notchViewModel.shouldRenderStroke
+    }
+}

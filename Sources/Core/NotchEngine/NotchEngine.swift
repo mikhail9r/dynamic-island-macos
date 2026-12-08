@@ -1,0 +1,663 @@
+import SwiftUI
+import Combine
+
+private enum RestorableDismissedContent {
+    case live(NotchContentProtocol)
+    case temporary(NotchContentProtocol, duration: TimeInterval)
+}
+
+@MainActor
+final class NotchEngine: ObservableObject {
+    @Published private(set) var notchModel = NotchModel()
+    @Published private(set) var showNotch = false
+    @Published private(set) var cachedStrokeColor: Color = .clear
+
+    private let animationsProvider: () -> NotchAnimations
+    private let configuredHideDelay: TimeInterval?
+    private let configuredQueueDelay: TimeInterval?
+
+    private var activeLiveActivities: [NotchContentProtocol] = []
+    private var dismissedLiveActivityIDs: [String] = []
+
+    private var temporaryTask: Task<Void, Never>?
+    private var temporaryTimerID = UUID()
+
+    private var queueTask: Task<Void, Never>?
+    private var transitionTask: Task<Void, Never>?
+    private var transitionID = UUID()
+    private(set) var isTransitioning = false
+
+    private var suspendedActivity: NotchContentProtocol?
+    private var lastDismissedContent: RestorableDismissedContent?
+    private(set) var preferredLiveActivityID: String?
+    private var currentTemporaryNotificationDuration: TimeInterval?
+    private var eventQueue: [NotchState] = []
+
+    func setPreferredLiveActivity(id: String?) {
+        preferredLiveActivityID = id
+    }
+
+    init(
+        animations: @escaping () -> NotchAnimations,
+        hideDelay: TimeInterval? = nil,
+        queueDelay: TimeInterval? = nil
+    ) {
+        self.animationsProvider = animations
+        self.configuredHideDelay = hideDelay
+        self.configuredQueueDelay = queueDelay
+    }
+
+    var animations: NotchAnimations {
+        animationsProvider()
+    }
+
+    private var hideDelay: TimeInterval {
+        max(0, configuredHideDelay ?? animations.transitionDelay)
+    }
+
+    private var queueDelay: TimeInterval {
+        max(0, configuredQueueDelay ?? animations.queuePacingDelay)
+    }
+
+    private var strokeHideDelay: TimeInterval {
+        max(0, hideDelay + 0.01)
+    }
+
+    var canExpandActiveLiveActivity: Bool {
+        guard let content = notchModel.content else { return false }
+        return !notchModel.isExpanded && content.isExpandable && content.expandsOnTap
+    }
+
+    var canExpand: Bool {
+        canExpandActiveLiveActivity
+    }
+
+    var canRestoreDismissedContent: Bool {
+        lastDismissedContent != nil || !dismissedLiveActivityIDs.isEmpty
+    }
+
+    var canRestore: Bool {
+        canRestoreDismissedContent
+    }
+
+    var canOpenActiveWindowLink: Bool {
+        notchModel.content?.windowLink != nil || notchModel.content?.widgetURL != nil
+    }
+
+    var canOpenWidgetURL: Bool {
+        canOpenActiveWindowLink
+    }
+
+    func updateBaseGeometry(width: CGFloat, height: CGFloat, scale: CGFloat, isDynamicIsland: Bool) {
+        guard notchModel.baseWidth != width ||
+              notchModel.baseHeight != height ||
+              notchModel.scale != scale ||
+              notchModel.isDynamicIsland != isDynamicIsland else {
+            return
+        }
+        notchModel.baseWidth = width
+        notchModel.baseHeight = height
+        notchModel.scale = scale
+        notchModel.isDynamicIsland = isDynamicIsland
+        notchModel.updateToken = UUID()
+    }
+
+    func send(_ notchState: NotchState) {
+        switch notchState {
+        case .showTemporaryNotification(let content, let duration):
+            eventQueue.removeAll {
+                if case .hideTemporaryNotification(let id) = $0 {
+                    return id == content.id
+                }
+                return false
+            }
+            if notchModel.temporaryNotificationContent?.id == content.id {
+                currentTemporaryNotificationDuration = duration
+
+                withAnimation(animations.updateContent) {
+                    notchModel.temporaryNotificationContent = content
+                    notchModel.updateToken = UUID()
+                }
+
+                restartTemporaryTimer(duration: duration)
+                eventQueue.removeAll {
+                    if case .showTemporaryNotification(let queuedContent, _) = $0 {
+                        return queuedContent.id == content.id
+                    }
+                    return false
+                }
+                return
+            }
+
+            if let index = eventQueue.firstIndex(where: {
+                if case .showTemporaryNotification(let queuedContent, _) = $0 {
+                    return queuedContent.id == content.id
+                }
+                return false
+            }) {
+                eventQueue[index] = notchState
+                return
+            }
+
+        case .showLiveActivity(let content):
+            eventQueue.removeAll {
+                if case .hideLiveActivity(let id) = $0 {
+                    return id == content.id
+                }
+                return false
+            }
+            dismissedLiveActivityIDs.removeAll(where: { $0 == content.id })
+            updateLiveActivityStack(with: content)
+
+            if notchModel.liveActivityContent?.id == content.id {
+                withAnimation(animations.updateContent) {
+                    notchModel.liveActivityContent = content
+                    notchModel.updateToken = UUID()
+                }
+                return
+            }
+
+            if let index = eventQueue.firstIndex(where: {
+                if case .showLiveActivity(let queuedContent) = $0 {
+                    return queuedContent.id == content.id
+                }
+                return false
+            }) {
+                eventQueue[index] = notchState
+                return
+            }
+
+        case .hideLiveActivity(let id):
+            if preferredLiveActivityID == id {
+                preferredLiveActivityID = nil
+            }
+            let wasVisible = notchModel.liveActivityContent?.id == id
+            activeLiveActivities.removeAll(where: { $0.id == id })
+            dismissedLiveActivityIDs.removeAll(where: { $0 == id })
+            if suspendedActivity?.id == id {
+                suspendedActivity = nil
+            }
+            if case .live(let dismissedContent) = lastDismissedContent,
+               dismissedContent.id == id {
+                lastDismissedContent = nil
+            }
+
+            eventQueue.removeAll {
+                if case .showLiveActivity(let content) = $0 {
+                    return content.id == id
+                }
+                return false
+            }
+
+            if !wasVisible {
+                return
+            }
+
+        case .hideTemporaryNotification(let id):
+            eventQueue.removeAll {
+                if case .showTemporaryNotification(let content, _) = $0 {
+                    return content.id == id
+                }
+                return false
+            }
+            if case .temporary(let dismissedContent, _) = lastDismissedContent,
+               dismissedContent.id == id {
+                lastDismissedContent = nil
+            }
+
+        case .hide:
+            preferredLiveActivityID = nil
+            eventQueue.removeAll()
+
+        case .dismissLiveActivity:
+            break
+        }
+
+        eventQueue.append(notchState)
+        processQueue()
+    }
+
+    func hideTemporaryNotification() {
+        guard notchModel.temporaryNotificationContent != nil else { return }
+
+        cancelTemporary()
+        performTransition(
+            hide: { [weak self] in
+                guard let self else { return }
+                let animation = self.notchModel.isLiveActivityExpanded
+                    ? self.animations.collapseLiveActivity
+                    : self.animations.hideContent
+                withAnimation(animation) {
+                    self.notchModel.isLiveActivityExpanded = false
+                    self.notchModel.temporaryNotificationContent = nil
+                    self.currentTemporaryNotificationDuration = nil
+                }
+            },
+            show: { [weak self] in
+                guard let self else { return }
+                withAnimation(self.animations.showContent) {
+                    self.notchModel.liveActivityContent = self.highestPriorityVisibleActivity
+                    self.suspendedActivity = nil
+                }
+            }
+        )
+    }
+
+    func dismissActiveContent() {
+        if let temporaryContent = notchModel.temporaryNotificationContent {
+            if temporaryContent.isRestorable {
+                lastDismissedContent = .temporary(
+                    temporaryContent,
+                    duration: currentTemporaryNotificationDuration ?? .infinity
+                )
+            }
+            hideTemporaryNotification()
+            return
+        }
+
+        guard let liveActivityContent = notchModel.liveActivityContent else { return }
+        if liveActivityContent.isRestorable {
+            lastDismissedContent = .live(liveActivityContent)
+            recordDismissedLiveActivity(id: liveActivityContent.id)
+            send(.dismissLiveActivity(id: liveActivityContent.id))
+        } else {
+            send(.hideLiveActivity(id: liveActivityContent.id))
+        }
+    }
+
+    func restoreDismissedContent() {
+        notchModel.isLiveActivityExpanded = false
+        if let lastDismissedContent {
+            self.lastDismissedContent = nil
+
+            switch lastDismissedContent {
+            case .live(let content):
+                restoreDismissedLiveActivity(preferredID: content.id)
+
+            case .temporary(let content, let duration):
+                send(.showTemporaryNotification(content, duration: duration))
+            }
+            return
+        }
+
+        restoreDismissedLiveActivity()
+    }
+
+    func refreshLiveActivityPriorities() {
+        sortActiveLiveActivitiesByPriority()
+
+        guard let bestVisible = highestPriorityVisibleActivity else {
+            return
+        }
+
+        if notchModel.temporaryNotificationContent != nil {
+            suspendedActivity = bestVisible
+            return
+        }
+
+        guard bestVisible.id != notchModel.liveActivityContent?.id else {
+            return
+        }
+
+        eventQueue.append(.showLiveActivity(bestVisible))
+        processQueue()
+    }
+
+    func openActiveWindowLink() {
+        if let widgetURL = notchModel.content?.widgetURL {
+            widgetURL()
+        } else {
+            notchModel.content?.windowLink?()
+        }
+    }
+
+    func handleActiveContentTap() {
+        guard canExpandActiveLiveActivity else { return }
+
+        if notchModel.temporaryNotificationContent != nil {
+            cancelTemporary()
+        }
+
+        withAnimation(animations.expandLiveActivity) {
+            notchModel.isExpanded = true
+        }
+    }
+
+    func handleOutsideClick() {
+        if UserDefaults.standard.bool(forKey: "isNotchLocked") {
+            return
+        }
+
+        guard notchModel.isLiveActivityExpanded else { return }
+
+        if let temporaryContent = notchModel.temporaryNotificationContent {
+            let duration = currentTemporaryNotificationDuration
+            performTransition(
+                hide: { [weak self] in
+                    guard let self else { return }
+                    withAnimation(self.animations.collapseLiveActivity) {
+                        self.notchModel.isLiveActivityExpanded = false
+                        self.notchModel.temporaryNotificationContent = nil
+                    }
+                },
+                show: { [weak self] in
+                    guard let self else { return }
+                    withAnimation(self.animations.showContent) {
+                        self.notchModel.temporaryNotificationContent = temporaryContent
+                    }
+                    if let duration, !duration.isInfinite {
+                        self.restartTemporaryTimer(duration: duration)
+                    }
+                }
+            )
+            return
+        }
+
+        guard let liveActivityContent = notchModel.liveActivityContent else { return }
+
+        performTransition(
+            hide: { [weak self] in
+                guard let self else { return }
+                withAnimation(self.animations.collapseLiveActivity) {
+                    self.notchModel.isLiveActivityExpanded = false
+                    self.notchModel.liveActivityContent = nil
+                }
+            },
+            show: { [weak self] in
+                guard let self else { return }
+                withAnimation(self.animations.showContent) {
+                    self.notchModel.liveActivityContent = liveActivityContent
+                }
+            }
+        )
+    }
+
+    func handleStrokeVisibility() {
+        if let content = notchModel.content {
+            cachedStrokeColor = content.strokeColor
+            showNotch = true
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + strokeHideDelay) { [weak self] in
+                guard let self, self.notchModel.content == nil else { return }
+                self.cachedStrokeColor = .clear
+                self.showNotch = false
+            }
+        }
+    }
+
+    private var highestPriorityVisibleActivity: NotchContentProtocol? {
+        if let preferredLiveActivityID,
+           let preferred = activeLiveActivities.first(where: { $0.id == preferredLiveActivityID && !dismissedLiveActivityIDs.contains($0.id) }) {
+            return preferred
+        }
+        return activeLiveActivities.first { dismissedLiveActivityIDs.contains($0.id) == false }
+    }
+
+    private func recordDismissedLiveActivity(id: String) {
+        if preferredLiveActivityID == id {
+            preferredLiveActivityID = nil
+        }
+        dismissedLiveActivityIDs.removeAll(where: { $0 == id })
+        dismissedLiveActivityIDs.append(id)
+    }
+
+    private func restoreDismissedLiveActivity(preferredID: String? = nil) {
+        if let preferredID {
+            dismissedLiveActivityIDs.removeAll(where: { $0 == preferredID })
+
+            if let content = activeLiveActivities.first(where: { $0.id == preferredID }) {
+                send(.showLiveActivity(content))
+                return
+            }
+        }
+
+        while let nextID = dismissedLiveActivityIDs.popLast() {
+            if let content = activeLiveActivities.first(where: { $0.id == nextID }) {
+                send(.showLiveActivity(content))
+                return
+            }
+        }
+    }
+
+    private func processQueue() {
+        guard queueTask == nil, !eventQueue.isEmpty else { return }
+
+        queueTask = Task { [weak self] in
+            defer { self?.queueTask = nil }
+            guard let self else { return }
+
+            while !Task.isCancelled && !self.eventQueue.isEmpty {
+                let state = self.eventQueue.removeFirst()
+                await self.executeState(state)
+
+                guard !Task.isCancelled, !self.eventQueue.isEmpty else { break }
+
+                if self.queueDelay > 0 {
+                    try? await Task.sleep(for: .seconds(self.queueDelay))
+                }
+            }
+        }
+    }
+
+    private func executeState(_ state: NotchState) async {
+        if case .hide = state {
+            transitionTask?.cancel()
+            await transitionTask?.value
+        } else if let currentTransition = transitionTask {
+            await currentTransition.value
+        }
+
+        guard !Task.isCancelled else { return }
+
+        switch state {
+        case .showLiveActivity(let content):
+            dismissedLiveActivityIDs.removeAll(where: { $0 == content.id })
+            let bestVisible = highestPriorityVisibleActivity
+
+            if bestVisible?.id == notchModel.liveActivityContent?.id {
+                if let bestVisible {
+                    withAnimation(animations.updateContent) {
+                        notchModel.liveActivityContent = bestVisible
+                        notchModel.updateToken = UUID()
+                    }
+                }
+                return
+            }
+
+            await showLiveContentTransition(bestVisible)
+
+        case .hideLiveActivity(let id):
+            if suspendedActivity?.id == id {
+                suspendedActivity = nil
+            }
+            if notchModel.liveActivityContent?.id == id {
+                await showLiveContentTransition(highestPriorityVisibleActivity)
+            }
+
+        case .dismissLiveActivity(let id):
+            guard notchModel.liveActivityContent?.id == id else { return }
+            await showLiveContentTransition(highestPriorityVisibleActivity)
+
+        case .showTemporaryNotification(let content, let duration):
+            if notchModel.temporaryNotificationContent?.id == content.id {
+                currentTemporaryNotificationDuration = duration
+                withAnimation(animations.updateContent) {
+                    notchModel.temporaryNotificationContent = content
+                    notchModel.updateToken = UUID()
+                }
+                if !notchModel.isLiveActivityExpanded {
+                    restartTemporaryTimer(duration: duration)
+                }
+            } else {
+                await showTemporaryTransition(content, duration: duration)
+            }
+
+        case .hideTemporaryNotification(let id):
+            if notchModel.temporaryNotificationContent?.id == id {
+                hideTemporaryNotification()
+                await transitionTask?.value
+            }
+
+        case .hide:
+            await hideAllTransition()
+        }
+    }
+
+    private func performTransition(
+        customDelay: TimeInterval? = nil,
+        hide: @escaping @MainActor () -> Void,
+        show: @escaping @MainActor () -> Void
+    ) {
+        transitionTask?.cancel()
+        let currentTransitionID = UUID()
+        transitionID = currentTransitionID
+        let delay = max(0, customDelay ?? hideDelay)
+
+        transitionTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.transitionID == currentTransitionID {
+                    self.isTransitioning = false
+                    self.transitionTask = nil
+                }
+            }
+
+            self.isTransitioning = true
+            hide()
+
+            if delay > 0 {
+                try? await Task.sleep(for: .seconds(delay))
+            }
+
+            guard !Task.isCancelled else { return }
+            show()
+        }
+    }
+
+    private func showLiveContentTransition(_ content: NotchContentProtocol?) async {
+        if notchModel.temporaryNotificationContent != nil {
+            suspendedActivity = content
+            return
+        }
+
+        if notchModel.liveActivityContent?.id == content?.id {
+            return
+        }
+
+        performTransition(
+            customDelay: (notchModel.content == nil) ? 0.0 : nil,
+            hide: { [weak self] in
+                guard let self else { return }
+                withAnimation(self.animations.collapseLiveActivity) {
+                    self.notchModel.isLiveActivityExpanded = false
+                    self.notchModel.liveActivityContent = nil
+                }
+            },
+            show: { [weak self] in
+                guard let self else { return }
+                withAnimation(self.animations.showContent) {
+                    self.notchModel.liveActivityContent = self.highestPriorityVisibleActivity
+                }
+            }
+        )
+        await transitionTask?.value
+    }
+
+    private func showTemporaryTransition(_ content: NotchContentProtocol, duration: TimeInterval) async {
+        performTransition(
+            customDelay: (notchModel.content == nil) ? 0.0 : nil,
+            hide: { [weak self] in
+                guard let self else { return }
+                self.cancelTemporary()
+
+                let anim = self.notchModel.isLiveActivityExpanded
+                    ? self.animations.collapseLiveActivity
+                    : self.animations.hideContent
+
+                withAnimation(anim) {
+                    if self.notchModel.liveActivityContent != nil {
+                        self.suspendedActivity = self.notchModel.liveActivityContent
+                        self.notchModel.isLiveActivityExpanded = false
+                        self.notchModel.liveActivityContent = nil
+                    }
+                    self.notchModel.temporaryNotificationContent = nil
+                }
+            },
+            show: { [weak self] in
+                guard let self else { return }
+                withAnimation(self.animations.showContent) {
+                    self.notchModel.temporaryNotificationContent = content
+                }
+                self.currentTemporaryNotificationDuration = duration
+
+                if !duration.isInfinite {
+                    self.restartTemporaryTimer(duration: duration)
+                }
+            }
+        )
+        await transitionTask?.value
+    }
+
+    private func hideAllTransition() async {
+        performTransition(
+            hide: { [weak self] in
+                guard let self else { return }
+                let anim = self.notchModel.isLiveActivityExpanded
+                    ? self.animations.collapseLiveActivity
+                    : self.animations.hideContent
+
+                withAnimation(anim) {
+                    self.notchModel.isLiveActivityExpanded = false
+                    self.notchModel.temporaryNotificationContent = nil
+                    self.notchModel.liveActivityContent = nil
+                    self.suspendedActivity = nil
+                    self.currentTemporaryNotificationDuration = nil
+                }
+            },
+            show: {}
+        )
+        await transitionTask?.value
+    }
+
+    private func updateLiveActivityStack(with content: NotchContentProtocol) {
+        if let index = activeLiveActivities.firstIndex(where: { $0.stackID == content.stackID }) {
+            activeLiveActivities[index] = content
+        } else {
+            activeLiveActivities.append(content)
+        }
+
+        sortActiveLiveActivitiesByPriority()
+    }
+
+    private func sortActiveLiveActivitiesByPriority() {
+        activeLiveActivities.sort { lhs, rhs in
+            if lhs.priority == rhs.priority {
+                return lhs.id < rhs.id
+            }
+            return lhs.priority > rhs.priority
+        }
+    }
+
+    private func cancelTemporary() {
+        temporaryTask?.cancel()
+        temporaryTask = nil
+    }
+
+    private func restartTemporaryTimer(duration: TimeInterval) {
+        cancelTemporary()
+
+        guard !notchModel.isLiveActivityExpanded else { return }
+        if duration.isInfinite { return }
+
+        let timerID = UUID()
+        temporaryTimerID = timerID
+
+        temporaryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled, let self else { return }
+            guard self.temporaryTimerID == timerID,
+                  !self.notchModel.isLiveActivityExpanded else { return }
+            self.hideTemporaryNotification()
+        }
+    }
+}
