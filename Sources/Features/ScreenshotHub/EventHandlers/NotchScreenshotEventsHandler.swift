@@ -30,7 +30,10 @@ final class NotchScreenshotEventsHandler {
     private func setupScreenshotCallbacks() {
         screenshotViewModel.onScreenshotReady = { [weak self] screenshot in
             guard let self else { return }
-            guard self.settingsViewModel.screenRecording.isScreenshotActivityEnabled else { return }
+            guard self.settingsViewModel.screenRecording.isScreenshotActivityEnabled else {
+                self.screenshotViewModel.saveToDiskIfNeeded()
+                return
+            }
             
             ScreenshotFlyAnimationService.shared.playFlyToNotchAnimation(
                 image: screenshot.previewImage,
@@ -38,7 +41,8 @@ final class NotchScreenshotEventsHandler {
                     self?.notchViewModel.pulseNotch()
                 },
                 onComplete: { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.screenshotViewModel.activeScreenshot?.id == screenshot.id,
+                          self.settingsViewModel.screenRecording.isScreenshotActivityEnabled else { return }
                     let content = ScreenshotNotchContent(viewModel: self.screenshotViewModel)
                     if self.settingsViewModel.screenRecording.isScreenshotAutoHideEnabled {
                         let duration = TimeInterval(self.settingsViewModel.screenRecording.screenshotTemporaryActivityDuration)
@@ -90,16 +94,6 @@ final class NotchScreenshotEventsHandler {
     }
     
     private func setupCaptureMonitoring() {
-        let isCaptureMonitoringNeeded = settingsViewModel.screenRecording.isScreenshotActivityEnabled ||
-            settingsViewModel.isLiveActivityEnabled(.screenRecording)
-        if isCaptureMonitoringNeeded {
-            screenshotViewModel.startMonitoring(
-                disableSystemThumbnail: settingsViewModel.screenRecording.isScreenshotActivityEnabled
-            )
-        } else {
-            ScreenshotMonitorService.setSystemFloatingThumbnailEnabled(true)
-        }
-        
         Publishers.CombineLatest(
             settingsViewModel.screenRecording.$isScreenshotActivityEnabled,
             settingsViewModel.screenRecording.$isScreenRecordingLiveActivityEnabled
@@ -107,11 +101,15 @@ final class NotchScreenshotEventsHandler {
         .removeDuplicates { $0 == $1 }
         .sink { [weak self] isScreenshotEnabled, isScreenRecordingEnabled in
             guard let self else { return }
+            if !isScreenshotEnabled {
+                self.screenshotViewModel.saveToDiskIfNeeded()
+                self.notchViewModel.send(.hideLiveActivity(id: NotchContentRegistry.Screenshot.active.id))
+                self.notchViewModel.send(.hideTemporaryNotification(id: NotchContentRegistry.Screenshot.active.id))
+            }
             if isScreenshotEnabled || isScreenRecordingEnabled {
                 self.screenshotViewModel.startMonitoring(disableSystemThumbnail: isScreenshotEnabled)
             } else {
                 self.screenshotViewModel.stopMonitoring()
-                ScreenshotMonitorService.setSystemFloatingThumbnailEnabled(true)
             }
         }
         .store(in: &cancellables)

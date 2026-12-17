@@ -85,7 +85,7 @@ struct DragAndDropSettingsView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Color.yellow)
                     
-                    Text("If the original is moved to the tray and deleted from there, you can restore it in the system trash.")
+                    Text("В этом режиме оригинал перемещается в лоток. После удаления из лотка его можно восстановить из Корзины.")
                         .font(.system(size: 10))
                         .foregroundStyle(Color.secondary)
                 }

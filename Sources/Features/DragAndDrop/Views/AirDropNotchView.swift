@@ -22,22 +22,17 @@ struct AirDropDropZoneContent: View {
     let isTargeted: Bool
     
     private var fillColor: Color {
-        Color.blue.opacity(isTargeted ? 0.4 : 0.3)
+        Color.blue.opacity(isTargeted ? 0.52 : 0.17)
     }
     
     var body: some View {
         RoundedRectangle(cornerRadius: 22)
             .fill(fillColor)
             .overlay {
-                HStack {
-                    VStack(spacing: 4) {
-                        DragAndDropTarget.airDrop.icon()
-                        DragAndDropTarget.airDrop.titleIcon()
-                    }
-                    
-                    Spacer()
+                VStack(spacing: 6) {
+                    DragAndDropTarget.airDrop.icon()
+                    DragAndDropTarget.airDrop.titleIcon()
                 }
-                .padding(.leading)
             }
     }
 }

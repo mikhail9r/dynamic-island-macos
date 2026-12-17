@@ -13,9 +13,15 @@ struct TrayActiveNotchView: View {
             
             Spacer()
             
-            Text("\(fileTrayViewModel.count)")
-                .font(.system(size: 16, design: .rounded))
-                .foregroundStyle(.white)
+            if fileTrayViewModel.isImporting {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Закрепление файлов")
+            } else {
+                Text("\(fileTrayViewModel.count)")
+                    .font(.system(size: 16, design: .rounded))
+                    .foregroundStyle(.white)
+            }
         }
         .padding(.leading, isNotchlessScreen ? 5.scaled(by: scale) : 14.scaled(by: scale))
         .padding(.trailing, isNotchlessScreen ? 8.scaled(by: scale) : 15.scaled(by: scale))

@@ -49,20 +49,43 @@ class SettingsWindowController: NSWindowController {
         window.standardWindowButton(.zoomButton)?.isEnabled = false
         
         window.delegate = self
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screenParametersChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil
+        )
     }
     
     private func setupContentView() {
         guard let window = window, let appDelegate = appDelegate else { return }
         
         let settingsView = SettingsRootView(container: appDelegate.container)
-            .frame(width: SettingsWindowLayout.width, height: SettingsWindowLayout.height)
+            .frame(width: SettingsWindowLayout.width)
+            .frame(maxHeight: .infinity)
         
         let hostingView = NSHostingView(rootView: settingsView)
+        hostingView.sizingOptions = []
         window.contentView = hostingView
+    }
+
+    @objc private func screenParametersChanged() {
+        guard window?.isVisible == true else { return }
+        fitWindowToScreen()
+    }
+
+    private func fitWindowToScreen() {
+        guard let window, let screen = window.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame.insetBy(dx: 0, dy: 8)
+        var frame = window.frame
+        let height = min(SettingsWindowLayout.height, visible.height)
+        frame.origin.y = min(max(frame.maxY - height, visible.minY), visible.maxY - height)
+        frame.size.height = height
+        if window.frame != frame {
+            window.setFrame(frame, display: window.isVisible)
+        }
     }
     
     func showWindow() {
-        _ = window
+        fitWindowToScreen()
 
         window?.level = .normal
         window?.collectionBehavior = [.managed, .participatesInCycle, .fullScreenNone]
@@ -75,9 +98,8 @@ class SettingsWindowController: NSWindowController {
             return
         }
         
-        window?.orderFrontRegardless()
-        window?.makeKeyAndOrderFront(nil)
         window?.center()
+        window?.makeKeyAndOrderFront(nil)
         
         NSApp.activate(ignoringOtherApps: true)
         
@@ -112,6 +134,10 @@ class SettingsWindowController: NSWindowController {
 }
 
 extension SettingsWindowController: NSWindowDelegate {
+    func windowDidChangeScreen(_ notification: Notification) {
+        fitWindowToScreen()
+    }
+
     func windowWillClose(_ notification: Notification) {
         relinquishFocus()
     }

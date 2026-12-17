@@ -6,7 +6,8 @@ import SystemConfiguration
 final class WifiMonitor: NSObject, WifiMonitoring, CWEventDelegate {
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "WifiMonitorQueue")
-    private let hotspotBatteryMonitor = HotspotBatteryMonitor.shared
+    private let vpnOnly: Bool
+    private let hotspotBatteryMonitor: HotspotBatteryMonitor?
     
     var onStatusChange: ((_ wifi: Bool, _ hotspot: Bool, _ vpn: Bool) -> Void)?
     var onHotspotBatteryChange: ((Int) -> Void)?
@@ -15,13 +16,14 @@ final class WifiMonitor: NSObject, WifiMonitoring, CWEventDelegate {
     private(set) var isInternetAvailable = true
     private(set) var currentWiFiSignalLevel: Double = 1
     var currentHotspotBatteryLevel: Int? {
-        hotspotBatteryMonitor.currentBatteryLevel
+        hotspotBatteryMonitor?.currentBatteryLevel
     }
 
-    override init() {
+    init(vpnOnly: Bool = false) {
+        self.vpnOnly = vpnOnly
+        hotspotBatteryMonitor = vpnOnly ? nil : .shared
         super.init()
-        hotspotBatteryMonitor.onBatteryLevelChange = { [weak self] level in
-            print("[WifiMonitor] Received onBatteryLevelChange: \(level)%")
+        hotspotBatteryMonitor?.onBatteryLevelChange = { [weak self] level in
             self?.onHotspotBatteryChange?(level)
         }
     }
@@ -31,12 +33,14 @@ final class WifiMonitor: NSObject, WifiMonitoring, CWEventDelegate {
     }
 
     func startMonitoring() {
-        print("[WifiMonitor] startMonitoring called")
-        CWWiFiClient.shared().delegate = self
-        try? CWWiFiClient.shared().startMonitoringEvent(with: .ssidDidChange)
-        try? CWWiFiClient.shared().startMonitoringEvent(with: .linkDidChange)
-        try? CWWiFiClient.shared().startMonitoringEvent(with: .bssidDidChange)
-        try? CWWiFiClient.shared().startMonitoringEvent(with: .powerDidChange)
+        if !vpnOnly {
+            let client = CWWiFiClient.shared()
+            client.delegate = self
+            try? client.startMonitoringEvent(with: .ssidDidChange)
+            try? client.startMonitoringEvent(with: .linkDidChange)
+            try? client.startMonitoringEvent(with: .bssidDidChange)
+            try? client.startMonitoringEvent(with: .powerDidChange)
+        }
 
         monitor.pathUpdateHandler = { [weak self] path in
             self?.updateStatus(path: path)
@@ -46,18 +50,8 @@ final class WifiMonitor: NSObject, WifiMonitoring, CWEventDelegate {
 
     private func updateStatus(path: NWPath) {
         let hasInternetConnection = path.status == .satisfied
-        let isWifi = hasInternetConnection && path.usesInterfaceType(.wifi)
-        
-        let isTether = isConnectedToTetherDevice()
-        let isHotspot = isWifi && (isTether || (path.isExpensive && !path.isConstrained))
-        print("[WifiMonitor] updateStatus: isWifi=\(isWifi), isExpensive=\(path.isExpensive), isConstrained=\(path.isConstrained), isTether=\(isTether), isHotspot=\(isHotspot), battery=\(String(describing: hotspotBatteryMonitor.currentBatteryLevel))")
-        
-        if isHotspot {
-            hotspotBatteryMonitor.startBrowsing()
-        } else {
-            hotspotBatteryMonitor.stopBrowsing()
-            hotspotBatteryMonitor.resetBatteryLevel()
-        }
+        let isWifi = !vpnOnly && hasInternetConnection && path.usesInterfaceType(.wifi)
+        let isHotspot = isWifi && (path.isExpensive || isConnectedToTetherDevice())
         
         let isVpn = hasInternetConnection && path.availableInterfaces.contains { interface in
             let name = interface.name.lowercased()
@@ -66,9 +60,15 @@ final class WifiMonitor: NSObject, WifiMonitoring, CWEventDelegate {
 
         let wifiName = resolveWiFiName(isConnected: isWifi && !isHotspot)
         let wifiSignalLevel = resolveWiFiSignalLevel(isConnected: isWifi && !isHotspot)
-        let vpnName = resolveVPNName(isConnected: isVpn)
+        let vpnName = vpnOnly ? resolveVPNName(isConnected: isVpn) : nil
 
         DispatchQueue.main.async {
+            if isHotspot {
+                self.hotspotBatteryMonitor?.startBrowsing()
+            } else {
+                self.hotspotBatteryMonitor?.stopBrowsing()
+                self.hotspotBatteryMonitor?.resetBatteryLevel()
+            }
             self.currentWiFiName = wifiName
             self.currentWiFiSignalLevel = wifiSignalLevel
             self.currentVPNName = vpnName
@@ -78,37 +78,34 @@ final class WifiMonitor: NSObject, WifiMonitoring, CWEventDelegate {
     }
 
     func stopMonitoring() {
-        try? CWWiFiClient.shared().stopMonitoringEvent(with: .ssidDidChange)
-        try? CWWiFiClient.shared().stopMonitoringEvent(with: .linkDidChange)
-        try? CWWiFiClient.shared().stopMonitoringEvent(with: .bssidDidChange)
-        try? CWWiFiClient.shared().stopMonitoringEvent(with: .powerDidChange)
-        if CWWiFiClient.shared().delegate === self {
-            CWWiFiClient.shared().delegate = nil
-        }
-
-        hotspotBatteryMonitor.stopBrowsing()
-        hotspotBatteryMonitor.resetBatteryLevel()
         monitor.pathUpdateHandler = nil
         monitor.cancel()
+        guard let hotspotBatteryMonitor else { return }
+        let client = CWWiFiClient.shared()
+        if client.delegate === self {
+            try? client.stopMonitoringEvent(with: .ssidDidChange)
+            try? client.stopMonitoringEvent(with: .linkDidChange)
+            try? client.stopMonitoringEvent(with: .bssidDidChange)
+            try? client.stopMonitoringEvent(with: .powerDidChange)
+            client.delegate = nil
+        }
+        hotspotBatteryMonitor.stopBrowsing()
+        hotspotBatteryMonitor.resetBatteryLevel()
     }
 
     func ssidDidChangeForWiFiInterface(withName interfaceName: String) {
-        print("[WifiMonitor] CoreWLAN ssidDidChange for interface: \(interfaceName)")
         handleWiFiInterfaceChange()
     }
 
     func linkDidChangeForWiFiInterface(withName interfaceName: String) {
-        print("[WifiMonitor] CoreWLAN linkDidChange for interface: \(interfaceName)")
         handleWiFiInterfaceChange()
     }
 
     func bssidDidChangeForWiFiInterface(withName interfaceName: String) {
-        print("[WifiMonitor] CoreWLAN bssidDidChange for interface: \(interfaceName)")
         handleWiFiInterfaceChange()
     }
 
     func powerStateDidChangeForWiFiInterface(withName interfaceName: String) {
-        print("[WifiMonitor] CoreWLAN powerStateDidChange for interface: \(interfaceName)")
         handleWiFiInterfaceChange()
     }
 
@@ -131,14 +128,15 @@ final class WifiMonitor: NSObject, WifiMonitoring, CWEventDelegate {
         guard let interface = CWWiFiClient.shared().interface() else { return false }
         let sel = Selector(("lastTetherDeviceJoined"))
         guard interface.responds(to: sel),
-              let tetherDevice = interface.perform(sel)?.takeUnretainedValue() as? NSObject else {
+              let tetherDevice = interface.perform(sel)?.takeUnretainedValue() as? NSObject,
+              tetherDevice.responds(to: Selector(("deviceName"))) else {
             return false
         }
         if let deviceName = tetherDevice.value(forKey: "deviceName") as? String,
            let currentSSID = interface.ssid() {
             return deviceName == currentSSID
         }
-        return true
+        return false
     }
 
     private func resolveWiFiSignalLevel(isConnected: Bool) -> Double {

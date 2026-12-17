@@ -4,7 +4,6 @@ import Combine
 struct PermissionsSettingsView: View {
     @ObservedObject var permissionController: SettingsPermissionController
     @ObservedObject var applicationSettings: ApplicationSettingsStore
-    @StateValue private var imageAppear = false
 
     private func localized(_ key: String, fallback: String) -> String {
         applicationSettings.appLanguage.locale.dn(key, fallback: fallback)
@@ -20,9 +19,6 @@ struct PermissionsSettingsView: View {
                 .padding(.horizontal, 12)
         }
         .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                imageAppear = true
-            }
             permissionController.refresh()
         }
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
@@ -32,14 +28,13 @@ struct PermissionsSettingsView: View {
 
     private var permissionsCard: some View {
         SettingsCard {
-            ForEach(Array(permissionController.permissionItems.enumerated()), id: \.element.id) { index, item in
+            let items = permissionController.permissionItems
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 permissionRow(for: item)
 
-                if index < permissionController.permissionItems.count - 1 {
+                if index < items.count - 1 {
                     Divider()
                         .opacity(0.6)
-                        .padding(.leading, 0)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                 }
             }
         }
@@ -70,6 +65,7 @@ struct PermissionsSettingsView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(localized(item.titleKey, fallback: item.fallbackTitle))
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 5) {
                     Image(systemName: item.isGranted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .font(.system(size: 11, weight: .semibold))
@@ -89,29 +85,19 @@ struct PermissionsSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            }
 
-            Spacer(minLength: 12)
-
-            if let actionTitleKey = item.actionTitleKey,
-               let fallbackActionTitle = item.fallbackActionTitle {
-                let isOpenPrivacySettings = actionTitleKey == "settings.permissions.action.openPrivacySettings"
-
-                Button {
-                    permissionController.performAction(for: item.kind)
-                } label: {
-                    if isOpenPrivacySettings {
-                        Image(systemName: "gearshape")
-                    } else {
-                        Text(localized(actionTitleKey, fallback: fallbackActionTitle))
-                    }
+                if let key = item.actionTitleKey, key != "settings.permissions.action.openPrivacySettings",
+                   let fallback = item.fallbackActionTitle {
+                    permissionAction(for: item, title: localized(key, fallback: fallback), settings: false)
+                        .padding(.top, 3)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help(isOpenPrivacySettings ? localized(actionTitleKey, fallback: fallbackActionTitle) : "")
-                .accessibilityLabel(localized(actionTitleKey, fallback: fallbackActionTitle))
-                .accessibilityIdentifier("\(item.accessibilityIdentifier).action")
-            } else {
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let key = item.actionTitleKey, key == "settings.permissions.action.openPrivacySettings",
+               let fallback = item.fallbackActionTitle {
+                permissionAction(for: item, title: localized(key, fallback: fallback), settings: true)
+            } else if item.isGranted {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(.green)
@@ -119,5 +105,22 @@ struct PermissionsSettingsView: View {
             }
         }
         .modifier(SettingsAccessibilityModifier(identifier: item.accessibilityIdentifier))
+    }
+
+    private func permissionAction(for item: PermissionItem, title: String, settings: Bool) -> some View {
+        Button {
+            permissionController.performAction(for: item.kind)
+        } label: {
+            if settings {
+                Image(systemName: "gearshape")
+            } else {
+                Text(title)
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("\(item.accessibilityIdentifier).action")
     }
 }

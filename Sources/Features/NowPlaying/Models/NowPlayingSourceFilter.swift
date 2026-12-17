@@ -44,12 +44,16 @@ nonisolated enum NowPlayingSourceFilter: RawRepresentable, Hashable, Sendable {
         }
     }
 
-    func allows(_ source: NowPlayingPlaybackSource?) -> Bool {
+    @MainActor
+    func allows(_ snapshot: NowPlayingSnapshot) -> Bool {
         switch self {
         case .any:
             return true
         case .specific(let bundleIdentifier):
-            return sourceBundleIdentifiers(from: source).contains(bundleIdentifier)
+            if bundleIdentifier == "ru.yandex.desktop.music" {
+                return NowPlayingMediaPolicy.isYandexMusic(snapshot)
+            }
+            return sourceBundleIdentifiers(from: snapshot.playbackSource).contains(bundleIdentifier)
         }
     }
 

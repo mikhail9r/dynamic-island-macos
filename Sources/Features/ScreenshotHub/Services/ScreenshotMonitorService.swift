@@ -10,6 +10,8 @@ final class ScreenshotMonitorService {
     private(set) var userTargetDirectoryURL: URL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSHomeDirectory())
     
     private var originalScreenshotLocation: String?
+    private var originalThumbnailSetting: Bool?
+    private var overridesThumbnail = false
     private var fileWatcherTimer: Timer?
     private var knownFilePaths = Set<String>()
     private(set) var decodingPaths = Set<String>()
@@ -27,22 +29,26 @@ final class ScreenshotMonitorService {
     }
     
     func startMonitoring(disableSystemThumbnail: Bool = true) {
-        guard !isMonitoring else { return }
-        isMonitoring = true
+        if isMonitoring {
+            updateThumbnailOverride(disableSystemThumbnail)
+            return
+        }
         
         self.originalScreenshotLocation = Self.getSystemScreenshotLocation()
         self.userTargetDirectoryURL = computeUserTargetDirectoryURL()
         
         let stagingDir = rawStagingDirectoryURL()
-        try? fileManager.createDirectory(at: stagingDir, withIntermediateDirectories: true)
-        
-        Self.setSystemScreenshotLocation(stagingDir.path)
-        
-        if disableSystemThumbnail {
-            Self.setSystemFloatingThumbnailEnabled(false)
+        do {
+            try fileManager.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        } catch {
+            return
         }
-        
+        isMonitoring = true
+        knownFilePaths.removeAll()
+        failedDecodePaths.removeAll()
         primeBaseline()
+        updateThumbnailOverride(disableSystemThumbnail)
+        Self.setSystemScreenshotLocation(stagingDir.path)
         
         fileWatcherTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.scanForNewScreenshots()
@@ -56,7 +62,11 @@ final class ScreenshotMonitorService {
         fileWatcherTimer?.invalidate()
         fileWatcherTimer = nil
         
-        Self.setSystemScreenshotLocation(originalScreenshotLocation)
+        updateThumbnailOverride(false)
+        let stagingPath = rawStagingDirectoryURL().path
+        if Self.getSystemScreenshotLocation() == stagingPath {
+            Self.setSystemScreenshotLocation(originalScreenshotLocation == stagingPath ? nil : originalScreenshotLocation)
+        }
     }
     
     func rawStagingDirectoryURL() -> URL {
@@ -158,12 +168,7 @@ final class ScreenshotMonitorService {
                     knownFilePaths.insert(path)
                     knownFilePaths.insert(destinationURL.path)
 
-                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                        let thumbnail = Self.generateVideoThumbnail(for: destinationURL) ?? NSWorkspace.shared.icon(forFile: destinationURL.path)
-                        DispatchQueue.main.async {
-                            self?.onScreenRecordingCaptured?(destinationURL, thumbnail, filename)
-                        }
-                    }
+                    deliverRecording(at: destinationURL)
                 } catch {
 
                 }
@@ -179,7 +184,18 @@ final class ScreenshotMonitorService {
                 continue
             }
             
-            if lower.contains("screenshot") || lower.contains("скриншот") || lower.hasSuffix(".png") || lower.hasSuffix(".jpg") {
+            if ["png", "jpg", "jpeg", "heic", "tiff", "tif", "gif", "pdf"].contains(url.pathExtension.lowercased()) {
+                if (isMonitoring && !overridesThumbnail) || lower.hasSuffix(".pdf") {
+                    let destination = uniqueURL(for: userTargetDirectoryURL.appendingPathComponent(filename))
+                    do {
+                        try fileManager.createDirectory(at: userTargetDirectoryURL, withIntermediateDirectories: true)
+                        try fileManager.moveItem(at: url, to: destination)
+                        knownFilePaths.insert(destination.path)
+                    } catch {
+                        continue
+                    }
+                    continue
+                }
                 imageCandidates.append(url)
             }
         }
@@ -227,7 +243,8 @@ final class ScreenshotMonitorService {
 
             let filename = url.lastPathComponent
             let lower = filename.lowercased()
-            guard lower.hasSuffix(".mov") || lower.hasSuffix(".mp4") || lower.contains("screen recording") || lower.contains("запись экрана") else {
+            guard (lower.hasSuffix(".mov") || lower.hasSuffix(".mp4")),
+                  lower.contains("screen recording") || lower.contains("запись экрана") else {
                 continue
             }
 
@@ -246,16 +263,18 @@ final class ScreenshotMonitorService {
 
             knownFilePaths.insert(path)
 
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let thumbnail = Self.generateVideoThumbnail(for: url) ?? NSWorkspace.shared.icon(forFile: url.path)
-                DispatchQueue.main.async {
-                    self?.onScreenRecordingCaptured?(url, thumbnail, filename)
-                }
-            }
+            deliverRecording(at: url)
         }
     }
 
-    static func generateVideoThumbnail(for url: URL) -> NSImage? {
+    private func deliverRecording(at url: URL) {
+        Task { @MainActor [weak self] in
+            let thumbnail = await Self.generateVideoThumbnail(for: url) ?? NSWorkspace.shared.icon(forFile: url.path)
+            self?.onScreenRecordingCaptured?(url, thumbnail, url.lastPathComponent)
+        }
+    }
+
+    static func generateVideoThumbnail(for url: URL) async -> NSImage? {
         let asset = AVURLAsset(url: url)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -268,7 +287,7 @@ final class ScreenshotMonitorService {
         ]
 
         for time in times {
-            if let cgImage = try? generator.copyCGImage(at: time, actualTime: nil) {
+            if let cgImage = try? await generator.image(at: time).image {
                 return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
             }
         }
@@ -281,10 +300,19 @@ final class ScreenshotMonitorService {
     }
     
 
-    static func setSystemFloatingThumbnailEnabled(_ enabled: Bool) {
+    private func updateThumbnailOverride(_ disabled: Bool) {
+        guard disabled != overridesThumbnail else { return }
         let key = "show-thumbnail" as CFString
         let domain = "com.apple.screencapture" as CFString
-        CFPreferencesSetValue(key, enabled as CFBoolean, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        let current = CFPreferencesCopyValue(key, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? Bool
+        overridesThumbnail = disabled
+        if disabled {
+            originalThumbnailSetting = current
+        } else if current != false {
+            return
+        }
+        let value: Bool? = disabled ? false : originalThumbnailSetting
+        CFPreferencesSetValue(key, value.map { $0 as CFBoolean }, domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
         CFPreferencesAppSynchronize(domain)
     }
     

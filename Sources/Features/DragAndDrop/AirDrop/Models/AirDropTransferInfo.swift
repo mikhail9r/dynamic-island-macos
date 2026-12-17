@@ -20,7 +20,7 @@ struct AirDropTransferInfo: Equatable, Identifiable {
         if urls.count == 1, let first = urls.first {
             return first.lastPathComponent
         }
-        return "\(urls.count) items"
+        return "Файлов: \(urls.count)"
     }
 
     var fileURL: URL? {

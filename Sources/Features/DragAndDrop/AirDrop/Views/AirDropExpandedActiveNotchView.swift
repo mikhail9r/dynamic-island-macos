@@ -80,8 +80,7 @@ struct AirDropExpandedActiveNotchView: View {
                 progress: transfer.progress,
                 size: 30,
                 lineWidth: 3.5,
-                ringColor: .blue,
-                stopSquareSize: 10
+                ringColor: .blue
             )
             .transition(.scale(scale: 0.75).combined(with: .opacity))
 

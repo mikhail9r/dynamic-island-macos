@@ -28,7 +28,6 @@ final class ScreenshotViewModel: ObservableObject {
     private(set) var isSavedToDisk = false
     private(set) var isCopied = false
     
-    private var lastProcessedDate: Date?
     private let monitorService: ScreenshotMonitorService
     private let ocrService: OCRService
     private let fileManager = FileManager.default
@@ -46,15 +45,12 @@ final class ScreenshotViewModel: ObservableObject {
     }
     
     func stopMonitoring() {
+        saveToDiskIfNeeded()
         monitorService.stopMonitoring()
     }
     
     func processNewScreenshot(image: NSImage, previewImage: NSImage? = nil, fileURL: URL?, fileName: String) {
-        let now = Date()
-        if let last = lastProcessedDate, now.timeIntervalSince(last) < 0.8 {
-            return
-        }
-        lastProcessedDate = now
+        saveToDiskIfNeeded()
         
         isDropped = false
         isDeleted = false
@@ -68,13 +64,14 @@ final class ScreenshotViewModel: ObservableObject {
         if let originalURL = fileURL {
             tempURL = originalURL
         } else {
-            let generatedTempURL = stagingDir.appendingPathComponent("Screenshot_\(Int(Date().timeIntervalSince1970)).png")
-            writePNG(image: image, to: generatedTempURL)
+            let generatedTempURL = stagingDir.appendingPathComponent("Screenshot_\(UUID().uuidString).png")
+            guard writePNG(image: image, to: generatedTempURL) else { return }
+            monitorService.markPathAsKnown(generatedTempURL.path)
             tempURL = generatedTempURL
         }
         
         let targetDir = monitorService.userTargetDirectoryURL
-        let name = fileName.hasSuffix(".png") ? fileName : "\(fileName).png"
+        let name = fileURL?.lastPathComponent ?? (fileName.lowercased().hasSuffix(".png") ? fileName : "\(fileName).png")
         let targetURL = targetDir.appendingPathComponent(name)
         
         let model = ScreenshotModel(
@@ -116,20 +113,18 @@ final class ScreenshotViewModel: ObservableObject {
     }
     
     func copyImageToClipboard() {
-        guard let image = activeScreenshot?.image else { return }
-        isCopied = true
+        guard let image = activeScreenshot?.image, let tiffData = image.tiffRepresentation else { return }
         
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        if let tiffData = image.tiffRepresentation {
-            pasteboard.setData(tiffData, forType: .tiff)
-        }
+        guard pasteboard.setData(tiffData, forType: .tiff) else { return }
+        isCopied = true
         dismiss()
     }
     
     func showInFinder() {
         saveToDiskIfNeeded()
-        guard let targetURL = activeScreenshot?.targetDestinationURL,
+        guard isSavedToDisk, let targetURL = activeScreenshot?.targetDestinationURL,
               fileManager.fileExists(atPath: targetURL.path) else { return }
         
         NSWorkspace.shared.activateFileViewerSelecting([targetURL])
@@ -141,7 +136,7 @@ final class ScreenshotViewModel: ObservableObject {
     
     func openEditingWindow() {
         saveToDiskIfNeeded()
-        guard let targetURL = activeScreenshot?.targetDestinationURL,
+        guard isSavedToDisk, let targetURL = activeScreenshot?.targetDestinationURL,
               fileManager.fileExists(atPath: targetURL.path) else { return }
         
         NSWorkspace.shared.open(targetURL)
@@ -196,6 +191,9 @@ final class ScreenshotViewModel: ObservableObject {
     }
     
     private func getFileURL(for screenshot: ScreenshotModel) -> URL? {
+        if isSavedToDisk, let target = screenshot.targetDestinationURL, fileManager.fileExists(atPath: target.path) {
+            return target
+        }
         if let tempURL = screenshot.tempFileURL, fileManager.fileExists(atPath: tempURL.path) {
             return tempURL
         }
@@ -203,28 +201,28 @@ final class ScreenshotViewModel: ObservableObject {
             return fileURL
         }
         let tempDir = fileManager.temporaryDirectory
-        let tempURL = tempDir.appendingPathComponent("Screenshot_\(Int(Date().timeIntervalSince1970)).png")
-        writePNG(image: screenshot.image, to: tempURL)
-        return tempURL
+        let tempURL = tempDir.appendingPathComponent("Screenshot_\(screenshot.id).png")
+        return writePNG(image: screenshot.image, to: tempURL) ? tempURL : nil
     }
     
     func deleteScreenshot() {
         isDeleted = true
-        if let tempURL = activeScreenshot?.tempFileURL {
+        if !isSavedToDisk, let tempURL = activeScreenshot?.tempFileURL {
             try? fileManager.removeItem(at: tempURL)
         }
-        if let targetURL = activeScreenshot?.targetDestinationURL, fileManager.fileExists(atPath: targetURL.path) {
+        if isSavedToDisk, let targetURL = activeScreenshot?.targetDestinationURL, fileManager.fileExists(atPath: targetURL.path) {
             try? fileManager.removeItem(at: targetURL)
         }
         dismiss()
     }
     
     func dismiss() {
+        let dismissedID = activeScreenshot?.id
         onScreenshotDismissed?()
         
         saveToDiskIfNeeded()
         
-        if isDropped || isDeleted || isCopied {
+        if !isSavedToDisk && (isDropped || isCopied) {
             if let tempURL = activeScreenshot?.tempFileURL {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     try? self?.fileManager.removeItem(at: tempURL)
@@ -233,6 +231,7 @@ final class ScreenshotViewModel: ObservableObject {
         }
         
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard self?.activeScreenshot?.id == dismissedID else { return }
             self?.activeScreenshot = nil
         }
     }
@@ -244,27 +243,22 @@ final class ScreenshotViewModel: ObservableObject {
         let targetDir = monitorService.userTargetDirectoryURL
         let targetURL = screenshot.targetDestinationURL ?? targetDir.appendingPathComponent("Screenshot_\(Int(Date().timeIntervalSince1970)).png")
         
-        let finalTargetURL = uniqueURL(for: targetURL)
-        monitorService.markPathAsKnown(finalTargetURL.path)
-        
-        isSavedToDisk = true
-        if var current = activeScreenshot {
-            current.targetDestinationURL = finalTargetURL
-            self.activeScreenshot = current
-        }
-        
-        if let tempURL = screenshot.tempFileURL, fileManager.fileExists(atPath: tempURL.path) {
-            do {
+        var finalTargetURL = uniqueURL(for: targetURL)
+        do {
+            try fileManager.createDirectory(at: targetDir, withIntermediateDirectories: true)
+            if let tempURL = screenshot.tempFileURL, fileManager.fileExists(atPath: tempURL.path) {
                 try fileManager.moveItem(at: tempURL, to: finalTargetURL)
-                return
-            } catch {
-                writePNG(image: screenshot.image, to: finalTargetURL)
-                try? fileManager.removeItem(at: tempURL)
-                return
+            } else {
+                finalTargetURL = uniqueURL(for: targetURL.deletingPathExtension().appendingPathExtension("png"))
+                guard writePNG(image: screenshot.image, to: finalTargetURL) else { return }
             }
+        } catch {
+            return
         }
-        
-        writePNG(image: screenshot.image, to: finalTargetURL)
+
+        monitorService.markPathAsKnown(finalTargetURL.path)
+        isSavedToDisk = true
+        activeScreenshot?.targetDestinationURL = finalTargetURL
     }
     
     private func uniqueURL(for targetURL: URL) -> URL {
@@ -284,12 +278,11 @@ final class ScreenshotViewModel: ObservableObject {
         return candidateURL
     }
     
-    private func writePNG(image: NSImage, to url: URL) {
-        if let tiff = image.tiffRepresentation,
-           let bitmap = NSBitmapImageRep(data: tiff),
-           let pngData = bitmap.representation(using: .png, properties: [:]) {
-            try? pngData.write(to: url)
-        }
+    private func writePNG(image: NSImage, to url: URL) -> Bool {
+        guard let tiff = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff),
+              let pngData = bitmap.representation(using: .png, properties: [:]) else { return false }
+        return (try? pngData.write(to: url, options: .withoutOverwriting)) != nil
     }
     
     private func setupMonitoring() {

@@ -10,13 +10,41 @@ struct TrayExpandedActiveNotchView: View {
     @ObservedObject var mediaSettings: MediaAndFilesSettingsStore
     
     var body: some View {
-        VStack(alignment: .leading) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    trayItemViews
+        HStack(spacing: 10) {
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 10) {
+                        trayItemViews
+                        if fileTrayViewModel.isImporting {
+                            ProgressView()
+                                .controlSize(.small)
+                                .frame(width: 64, height: 94)
+                        }
+                    }
+                }
+                .onChange(of: fileTrayViewModel.items.last?.id) { _, lastID in
+                    if let lastID { reader.scrollTo(lastID, anchor: .trailing) }
                 }
             }
-            .frame(maxHeight: 100)
+            .frame(height: 100)
+            if mediaSettings.isAirDropLiveActivityEnabled && !fileTrayViewModel.items.isEmpty {
+                let canShare = fileTrayViewModel.hasSelection || fileTrayViewModel.count == 1
+                Button {
+                    fileTrayViewModel.shareSelection()
+                } label: {
+                    VStack(spacing: 6) {
+                        DragAndDropTarget.airDrop.icon()
+                        Text("AirDrop")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .frame(width: 68, height: 82)
+                    .background(Color.blue.opacity(0.25), in: RoundedRectangle(cornerRadius: 16))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canShare)
+                .help(canShare ? "Отправить через AirDrop" : "Выберите файлы для отправки")
+            }
         }
         .padding(.top, isNotchlessScreen ? 20 : 30)
         .padding(.horizontal, isNotchlessScreen ? 15 : 38)
@@ -30,6 +58,7 @@ struct TrayExpandedActiveNotchView: View {
             TrayExpandedItemView(
                 item: item,
                 isSelected: isSelected,
+                showsRemoveButton: !mediaSettings.isFileTrayRemoveButtonHidden,
                 draggedItems: {
                     fileTrayViewModel.itemsForDrag(startingAt: item)
                 },
@@ -61,6 +90,7 @@ struct TrayExpandedActiveNotchView: View {
 private struct TrayExpandedItemView: View {
     let item: FileTrayItem
     let isSelected: Bool
+    let showsRemoveButton: Bool
     let draggedItems: () -> [FileTrayItem]
     let onMoveCompleted: ([FileTrayItem]) -> Void
     let onSelect: () -> Void
@@ -92,6 +122,7 @@ private struct TrayExpandedItemView: View {
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             TrayExpandedItemDragView(
+                showsRemoveButton: showsRemoveButton,
                 draggedItems: draggedItems,
                 onMoveCompleted: onMoveCompleted,
                 onSelect: onSelect,
@@ -101,15 +132,17 @@ private struct TrayExpandedItemView: View {
             )
         }
         .overlay(alignment: .topTrailing) {
-            Button(action: onRemove) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.58))
-                    .background(Circle().fill(.black.opacity(0.28)))
+            if showsRemoveButton {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.58))
+                        .background(Circle().fill(.black.opacity(0.28)))
+                }
+                .buttonStyle(PressedButtonStyle(width: 18, height: 18))
+                .padding(.top, 5)
+                .padding(.trailing, 5)
             }
-            .buttonStyle(PressedButtonStyle(width: 18, height: 18))
-            .padding(.top, 5)
-            .padding(.trailing, 5)
         }
         .scaleEffect(isPressed ? 0.9 : 1)
         .animation(.spring(response: 0.22, dampingFraction: 0.58), value: isPressed)
@@ -118,6 +151,7 @@ private struct TrayExpandedItemView: View {
 }
 
 private struct TrayExpandedItemDragView: NSViewRepresentable {
+    let showsRemoveButton: Bool
     let draggedItems: () -> [FileTrayItem]
     let onMoveCompleted: ([FileTrayItem]) -> Void
     let onSelect: () -> Void
@@ -125,6 +159,7 @@ private struct TrayExpandedItemDragView: NSViewRepresentable {
     
     func makeNSView(context: Context) -> TrayExpandedItemDragNSView {
         let view = TrayExpandedItemDragNSView()
+        view.showsRemoveButton = showsRemoveButton
         view.draggedItems = draggedItems
         view.onMoveCompleted = onMoveCompleted
         view.onSelect = onSelect
@@ -133,6 +168,7 @@ private struct TrayExpandedItemDragView: NSViewRepresentable {
     }
     
     func updateNSView(_ nsView: TrayExpandedItemDragNSView, context: Context) {
+        nsView.showsRemoveButton = showsRemoveButton
         nsView.draggedItems = draggedItems
         nsView.onMoveCompleted = onMoveCompleted
         nsView.onSelect = onSelect
@@ -141,6 +177,7 @@ private struct TrayExpandedItemDragView: NSViewRepresentable {
 }
 
 private final class TrayExpandedItemDragNSView: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
+    var showsRemoveButton = true
     var draggedItems: () -> [FileTrayItem] = { [] }
     var onMoveCompleted: ([FileTrayItem]) -> Void = { _ in }
     var onSelect: () -> Void = {}
@@ -157,7 +194,7 @@ private final class TrayExpandedItemDragNSView: NSView, NSDraggingSource, QLPrev
     }
     
     override func hitTest(_ point: NSPoint) -> NSView? {
-        if closeButtonHitRect.contains(point) {
+        if showsRemoveButton && closeButtonHitRect.contains(convert(point, from: superview)) {
             return nil
         }
         

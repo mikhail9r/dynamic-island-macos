@@ -11,44 +11,27 @@ struct DragAndDropDestinationView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> DragAndDropView {
         let view = DragAndDropView()
-        view.mode = mode
-        view.onTargetedChange = { isTargeted in
-            DispatchQueue.main.async {
-                self.isTargeted = isTargeted
-            }
-        }
-        view.onTargetedDropTargetChange = { target in
-            DispatchQueue.main.async {
-                self.targetedDropTarget = target
-            }
-        }
-        view.onDropPasteboard = onDropPasteboard
+        updateNSView(view, context: context)
         return view
     }
 
     func updateNSView(_ nsView: DragAndDropView, context: Context) {
         nsView.mode = mode
-        nsView.onTargetedChange = { isTargeted in
-            DispatchQueue.main.async {
-                self.isTargeted = isTargeted
-            }
-        }
-        nsView.onTargetedDropTargetChange = { target in
-            DispatchQueue.main.async {
-                self.targetedDropTarget = target
-            }
+        nsView.onTargetChange = { target in
+            if isTargeted != (target != nil) { isTargeted = target != nil }
+            if targetedDropTarget != target { targetedDropTarget = target }
         }
         nsView.onDropPasteboard = onDropPasteboard
-        nsView.registerTypes()
     }
 }
 
 final class DragAndDropView: NSView {
-    var mode: DragAndDropActivityMode = .airDrop
-    var onTargetedChange: (Bool) -> Void = { _ in }
-    var onTargetedDropTargetChange: (DragAndDropTarget?) -> Void = { _ in }
+    var mode: DragAndDropActivityMode = .combined
+    var onTargetChange: (DragAndDropTarget?) -> Void = { _ in }
     var onDropPasteboard: (DragAndDropTarget, NSPasteboard) -> Bool = { _, _ in false }
-
+    private var dragSequence: Int?
+    private var acceptsFiles = false
+    private var currentTarget: DragAndDropTarget?
     private var workspaceObserver: NSObjectProtocol?
     private var screenUnlockObserver: NSObjectProtocol?
 
@@ -72,7 +55,6 @@ final class DragAndDropView: NSView {
             .URL,
             NSPasteboard.PasteboardType(UTType.data.identifier)
         ]
-        unregisterDraggedTypes()
         registerForDraggedTypes(dragTypes)
         window?.registerForDraggedTypes(dragTypes)
     }
@@ -152,100 +134,61 @@ final class DragAndDropView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard sender.draggingPasteboard.isFileTrayLocalDrag == false,
-              sender.draggingPasteboard.containsAirDropFiles else {
-            onTargetedChange(false)
-            onTargetedDropTargetChange(nil)
-            return []
-        }
-
-        onTargetedChange(true)
-        let target = dropTarget(for: sender)
-        onTargetedDropTargetChange(target)
-        return target?.acceptsDrop == true ? .copy : []
+        updateTarget(for: sender)
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard sender.draggingPasteboard.isFileTrayLocalDrag == false,
-              sender.draggingPasteboard.containsAirDropFiles else {
-            onTargetedChange(false)
-            onTargetedDropTargetChange(nil)
-            return []
-        }
-
-        onTargetedChange(true)
-        let target = dropTarget(for: sender)
-        onTargetedDropTargetChange(target)
-        return target?.acceptsDrop == true ? .copy : []
+        updateTarget(for: sender)
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
-        onTargetedChange(false)
-        onTargetedDropTargetChange(nil)
+        resetDrag(for: sender)
     }
 
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        sender.draggingPasteboard.isFileTrayLocalDrag == false &&
-        sender.draggingPasteboard.containsAirDropFiles &&
-        dropTarget(for: sender)?.acceptsDrop == true
+        !updateTarget(for: sender).isEmpty
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard sender.draggingPasteboard.isFileTrayLocalDrag == false,
-              sender.draggingPasteboard.containsAirDropFiles,
-              let target = dropTarget(for: sender) else {
-            onTargetedDropTargetChange(nil)
-            return false
-        }
-
-        let result = onDropPasteboard(target, sender.draggingPasteboard)
-        onTargetedChange(false)
-        onTargetedDropTargetChange(nil)
-        return result
+        defer { resetDrag(for: sender) }
+        guard !updateTarget(for: sender).isEmpty, let target = currentTarget else { return false }
+        return onDropPasteboard(target, sender.draggingPasteboard)
     }
 
     override func concludeDragOperation(_ sender: NSDraggingInfo?) {
-        onTargetedChange(false)
-        onTargetedDropTargetChange(nil)
+        resetDrag(for: sender)
     }
 
-    private func dropTarget(for sender: NSDraggingInfo) -> DragAndDropTarget? {
-        let location = convert(sender.draggingLocation, from: nil)
-        return mode.targets.first { targetDropZoneRect(for: $0).contains(location) }
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        resetDrag(for: sender)
     }
 
-    private func targetDropZoneRect(for target: DragAndDropTarget) -> NSRect {
-        let targets = mode.targets
-        guard let index = targets.firstIndex(of: target) else {
-            return .null
+    private func updateTarget(for sender: NSDraggingInfo) -> NSDragOperation {
+        if dragSequence != sender.draggingSequenceNumber {
+            dragSequence = sender.draggingSequenceNumber
+            let pasteboard = sender.draggingPasteboard
+            acceptsFiles = !pasteboard.isFileTrayLocalDrag &&
+                (pasteboard.availableType(from: [.fileURL]) != nil || pasteboard.containsAirDropFiles)
         }
 
-        guard targets.count > 1 else {
-            return outerDropZoneRect
-        }
-
-        let spacing: CGFloat = 12
-        let spacingWidth = spacing * CGFloat(targets.count - 1)
-        let itemWidth = max((outerDropZoneRect.width - spacingWidth) / CGFloat(targets.count), 0)
-        let xOffset = CGFloat(index) * (itemWidth + spacing)
-
-        return NSRect(
-            x: outerDropZoneRect.minX + xOffset,
-            y: outerDropZoneRect.minY,
-            width: itemWidth,
-            height: outerDropZoneRect.height
-        )
+        let operations = sender.draggingSourceOperationMask
+        let operation: NSDragOperation = operations.contains(.copy) ? .copy : operations.intersection(.generic)
+        let point = convert(sender.draggingLocation, from: nil)
+        let target = acceptsFiles && !operation.isEmpty ? mode.target(at: point, in: bounds) : nil
+        setTarget(target)
+        return target == nil ? [] : operation
     }
 
-    private var outerDropZoneRect: NSRect {
-        let width = max(bounds.width - (36 * 2), 0)
-        let height = min(90, bounds.height)
+    private func setTarget(_ target: DragAndDropTarget?) {
+        guard currentTarget != target else { return }
+        currentTarget = target
+        onTargetChange(target)
+    }
 
-        return NSRect(
-            x: 36,
-            y: 12,
-            width: width,
-            height: height
-        )
+    private func resetDrag(for sender: NSDraggingInfo?) {
+        if let sender, sender.draggingSequenceNumber != dragSequence { return }
+        dragSequence = nil
+        acceptsFiles = false
+        setTarget(nil)
     }
 }

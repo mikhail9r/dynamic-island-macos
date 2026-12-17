@@ -49,7 +49,7 @@ final class MediaRemoteNowPlayingService: NowPlayingMonitoring, NowPlayingDetail
     private var process: Process?
     private var outputPipe: Pipe?
     private var errorPipe: Pipe?
-    private var outputBuffer = ""
+    private var outputBuffer = Data()
     private var lastSnapshot: NowPlayingSnapshot?
     private var favoriteRefreshTask: Task<Void, Never>?
     private var favoriteRefreshKey: String?
@@ -61,20 +61,27 @@ final class MediaRemoteNowPlayingService: NowPlayingMonitoring, NowPlayingDetail
     private var isDetailPollingEnabled = false
     private var isMonitoring = false
     private var restartWorkItem: DispatchWorkItem?
+    private var restartDelay: TimeInterval = 1
 
     deinit {
-        stopMonitoring()
+        stopMonitoringOnQueue()
     }
 
     func startMonitoring() {
-        guard !isMonitoring else { return }
-
-        isMonitoring = true
-        startApplicationPlaybackObservers()
-        launchHelperProcess()
+        callbackQueue.async { [weak self] in
+            guard let self, !self.isMonitoring else { return }
+            self.isMonitoring = true
+            self.restartDelay = 1
+            self.startApplicationPlaybackObservers()
+            self.launchHelperProcess()
+        }
     }
 
     func stopMonitoring() {
+        callbackQueue.sync { stopMonitoringOnQueue() }
+    }
+
+    private func stopMonitoringOnQueue() {
         guard isMonitoring else { return }
 
         isMonitoring = false
@@ -93,7 +100,7 @@ final class MediaRemoteNowPlayingService: NowPlayingMonitoring, NowPlayingDetail
         process = nil
         outputPipe = nil
         errorPipe = nil
-        outputBuffer = ""
+        outputBuffer.removeAll()
 
         favoriteRefreshTask?.cancel()
         favoriteRefreshTask = nil
@@ -106,19 +113,19 @@ final class MediaRemoteNowPlayingService: NowPlayingMonitoring, NowPlayingDetail
         stopApplicationPlaybackObservers()
         stopApplicationPlaybackPolling()
 
-        callbackQueue.async { [weak self] in
-            self?.lastSnapshot = nil
-        }
+        lastSnapshot = nil
     }
 
     func send(_ command: NowPlayingCommand) {
         commandDispatcher.send(command)
 
-        if command.requiresApplicationBridge,
-           applicationBridge.send(command, source: lastSnapshot?.playbackSource) {
-            recordOptimisticApplicationPlaybackState(for: command)
+        guard command.requiresApplicationBridge else { return }
+        callbackQueue.async { [weak self] in
+            guard let self, self.isMonitoring,
+                  self.applicationBridge.send(command, source: self.lastSnapshot?.playbackSource) else { return }
+            self.recordOptimisticApplicationPlaybackState(for: command)
             let delay: TimeInterval = if case .seek = command { 0.8 } else { 0.2 }
-            scheduleApplicationPlaybackRefresh(for: lastSnapshot, force: true, delay: delay)
+            self.scheduleApplicationPlaybackRefresh(for: self.lastSnapshot, force: true, delay: delay)
         }
     }
 
@@ -196,7 +203,7 @@ private extension MediaRemoteNowPlayingService {
         self.process = process
         self.outputPipe = outputPipe
         self.errorPipe = errorPipe
-        self.outputBuffer = ""
+        self.outputBuffer.removeAll()
 
         startReadingOutput(from: outputPipe)
         startReadingErrors(from: errorPipe)
@@ -212,7 +219,8 @@ private extension MediaRemoteNowPlayingService {
             }
 
             self?.callbackQueue.async { [weak self] in
-                self?.consumeOutputData(data)
+                guard let self, self.outputPipe?.fileHandleForReading === handle else { return }
+                self.consumeOutputData(data)
             }
         }
     }
@@ -239,27 +247,23 @@ private extension MediaRemoteNowPlayingService {
     }
 
     func consumeOutputData(_ data: Data) {
-        guard let chunk = String(data: data, encoding: .utf8), !chunk.isEmpty else {
-            return
+        var start = data.startIndex
+        while let end = data[start...].firstIndex(of: 0x0A) {
+            outputBuffer.append(data[start..<end])
+            if !outputBuffer.isEmpty {
+                processAdapterLine(outputBuffer)
+                outputBuffer.removeAll(keepingCapacity: true)
+            }
+            start = data.index(after: end)
         }
-
-        outputBuffer.append(chunk)
-
-        while let lineBreak = outputBuffer.firstIndex(of: "\n") {
-            let line = String(outputBuffer[..<lineBreak])
-            outputBuffer.removeSubrange(...lineBreak)
-
-            guard !line.isEmpty else { continue }
-            processAdapterLine(line)
-        }
+        outputBuffer.append(data[start...])
     }
 
-    func processAdapterLine(_ line: String) {
-        guard let data = line.data(using: .utf8) else { return }
-
+    func processAdapterLine(_ data: Data) {
         do {
             let message = try decoder.decode(AdapterStreamMessage.self, from: data)
             guard message.type == nil || message.type == "data" else { return }
+            restartDelay = 1
             publish(snapshot: makeSnapshot(from: message.payload))
         } catch {
             return
@@ -274,16 +278,11 @@ private extension MediaRemoteNowPlayingService {
         process = nil
         outputPipe = nil
         errorPipe = nil
-        outputBuffer = ""
+        outputBuffer.removeAll()
 
         guard isMonitoring else { return }
 
-        if terminatedProcess.terminationReason == .exit,
-           terminatedProcess.terminationStatus != 0 {
-            publish(snapshot: nil)
-            return
-        }
-
+        publish(snapshot: nil)
         scheduleRestart()
     }
 
@@ -295,7 +294,8 @@ private extension MediaRemoteNowPlayingService {
         }
 
         restartWorkItem = workItem
-        callbackQueue.asyncAfter(deadline: .now() + 1, execute: workItem)
+        callbackQueue.asyncAfter(deadline: .now() + restartDelay, execute: workItem)
+        restartDelay = min(restartDelay * 2, 30)
     }
 
     func publish(snapshot: NowPlayingSnapshot?) {
@@ -424,17 +424,16 @@ private extension MediaRemoteNowPlayingService {
                 return
             }
 
+            guard !Task.isCancelled else { return }
             self?.callbackQueue.async { [weak self] in
-                guard let self else { return }
-
-                self.applicationPlaybackStates[bundleIdentifier] = applicationPlaybackState
-
-                guard let currentSnapshot = self.lastSnapshot,
+                guard let self, let currentSnapshot = self.lastSnapshot,
+                      currentSnapshot.applicationPlaybackRefreshKey == refreshKey,
                       currentSnapshot.playbackSource?.preferredBundleIdentifier == bundleIdentifier,
                       applicationPlaybackState.matches(currentSnapshot) else {
                     return
                 }
 
+                self.applicationPlaybackStates[bundleIdentifier] = applicationPlaybackState
                 self.publish(
                     snapshot: currentSnapshot.applying(
                         applicationPlaybackState: applicationPlaybackState
@@ -495,7 +494,7 @@ private extension MediaRemoteNowPlayingService {
         favoriteRefreshKey = refreshKey
 
         favoriteRefreshTask = Task { [weak self, applicationBridge] in
-            guard let isFavorite = await applicationBridge.favoriteState(for: snapshot.playbackSource) else {
+            guard let isFavorite = await applicationBridge.favoriteState(for: snapshot.playbackSource), !Task.isCancelled else {
                 return
             }
 

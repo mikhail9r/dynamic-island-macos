@@ -17,7 +17,7 @@ struct TrayNotchContent: NotchContentProtocol, DynamicIslandCustomizable {
     }
     
     func compactSize(baseWidth: CGFloat, baseHeight: CGFloat) -> CGSize {
-        return .init(width: baseWidth + 80, height: baseHeight + 110)
+        DragAndDropActivityMode.tray.dropSize(baseWidth: baseWidth, baseHeight: baseHeight)
     }
     
     func dynamicIslandCornerRadius(baseHeight: CGFloat) -> CGFloat {

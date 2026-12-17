@@ -60,7 +60,9 @@ extension AppDelegate {
         window.collectionBehavior = OverlayPanelFactory.collectionBehavior(
             includesFullscreenAuxiliary: true
         )
-        window.setFrame(targetFrame, display: true, animate: false)
+        if window.frame != targetFrame {
+            window.setFrame(targetFrame, display: true, animate: false)
+        }
         updatePrimaryWindowPresentation(on: screen)
     }
 
@@ -122,7 +124,8 @@ extension AppDelegate {
         guard let window, !isPrimaryWindowSuspendedForLock else { return }
 
         let isFullscreen = SkyLightOperator.shared.isFullscreenSpaceActive(on: screen)
-        let isMusicPlaying = nowPlayingViewModel.snapshot?.isPlaying == true
+        let isMusicPlaying = nowPlayingViewModel.snapshot?.isPlaying == true &&
+            notchViewModel.notchModel.liveActivityContent?.id == NotchContentRegistry.Media.nowPlaying.id
         let shouldHideActivities = settingsViewModel.application.isNotchHiddenInFullscreenEnabled &&
             isFullscreen && !isMusicPlaying
         let shouldHideNotchlessIsland = screen.isNotchless && settingsViewModel.application.isDynamicIslandHiddenInFullscreenEnabled && isFullscreen
@@ -152,7 +155,9 @@ extension AppDelegate {
         guard hideWindowWorkItem == nil else { return }
 
         let workItem = DispatchWorkItem { [weak self] in
-            guard let self,
+            guard let self else { return }
+            self.hideWindowWorkItem = nil
+            guard !self.isPrimaryWindowSuspendedForLock,
                   let screen = NSScreen.preferredNotchScreen(for: self.settingsViewModel),
                   screen.isNotchless,
                   SkyLightOperator.shared.isFullscreenSpaceActive(on: screen),
@@ -161,7 +166,6 @@ extension AppDelegate {
                 return
             }
             self.window?.orderOut(nil)
-            self.hideWindowWorkItem = nil
         }
         hideWindowWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: workItem)

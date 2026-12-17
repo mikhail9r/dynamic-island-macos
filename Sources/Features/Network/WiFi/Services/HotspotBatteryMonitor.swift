@@ -11,7 +11,6 @@ final class HotspotBatteryMonitor: NSObject, ObservableObject {
 
     override init() {
         super.init()
-        print("[HotspotBatteryMonitor] Initializing HotspotBatteryMonitor...")
         setupSession()
     }
 
@@ -21,58 +20,45 @@ final class HotspotBatteryMonitor: NSObject, ObservableObject {
 
     private func setupSession() {
         guard let bundle = Bundle(path: "/System/Library/PrivateFrameworks/Sharing.framework") else {
-            print("[HotspotBatteryMonitor] ERROR: Could not locate Sharing.framework")
             return
         }
         bundle.load()
         guard let sessionClass = NSClassFromString("SFRemoteHotspotSession") as? NSObject.Type else {
-            print("[HotspotBatteryMonitor] ERROR: Could not load SFRemoteHotspotSession class")
             return
         }
         let sess = sessionClass.init()
+        guard sess.responds(to: NSSelectorFromString("setDelegate:")),
+              sess.responds(to: NSSelectorFromString("startBrowsing")),
+              sess.responds(to: NSSelectorFromString("stopBrowsing")) else { return }
         sess.setValue(self, forKey: "delegate")
         self.session = sess
-        print("[HotspotBatteryMonitor] SFRemoteHotspotSession created successfully.")
     }
 
     func startBrowsing() {
-        guard let session = session else {
-            print("[HotspotBatteryMonitor] Cannot startBrowsing: session is nil")
-            return
-        }
+        guard let session else { return }
         guard !isBrowsing else { return }
         isBrowsing = true
-        print("[HotspotBatteryMonitor] Calling startBrowsing on SFRemoteHotspotSession")
-        session.perform(Selector(("startBrowsing")))
+        session.perform(NSSelectorFromString("startBrowsing"))
     }
 
     func stopBrowsing() {
         guard let session = session else { return }
         guard isBrowsing else { return }
         isBrowsing = false
-        print("[HotspotBatteryMonitor] Calling stopBrowsing on SFRemoteHotspotSession")
-        session.perform(Selector(("stopBrowsing")))
+        session.perform(NSSelectorFromString("stopBrowsing"))
     }
 
     func resetBatteryLevel() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.currentBatteryLevel = nil
-        }
+        currentBatteryLevel = nil
     }
 
     @objc func session(_ session: AnyObject, updatedFoundDevices devices: [NSObject]) {
-        guard isBrowsing else { return }
-        print("[HotspotBatteryMonitor] updatedFoundDevices received with \(devices.count) device(s)")
         for device in devices {
-            let name = device.value(forKey: "deviceName") as? String ?? "Unknown"
+            guard device.responds(to: NSSelectorFromString("batteryLife")) else { continue }
             let battery = (device.value(forKey: "batteryLife") as? NSNumber)?.intValue
-            let signal = device.value(forKey: "signalStrength") as? NSNumber
-            print("[HotspotBatteryMonitor] -> Device: '\(name)', batteryLife: \(String(describing: battery)), signal: \(String(describing: signal))")
-            if let battery = battery, battery > 0 {
+            if let battery, (0...100).contains(battery) {
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self, self.isBrowsing else { return }
-                    print("[HotspotBatteryMonitor] Updated currentBatteryLevel = \(battery)%")
                     self.currentBatteryLevel = battery
                     self.onBatteryLevelChange?(battery)
                 }

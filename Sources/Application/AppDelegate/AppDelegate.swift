@@ -109,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         container.downloadViewModel.stopMonitoring()
         container.timerViewModel.stopMonitoring()
         container.screenRecordingViewModel.stopMonitoring()
+        container.screenshotViewModel.stopMonitoring()
         container.hardwareHUDMonitor.stopMonitoring()
         container.notchlessWindowConstrainer.stop()
         if !isRunningUITests {

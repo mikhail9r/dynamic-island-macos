@@ -1,4 +1,5 @@
 import SwiftUI
+internal import AppKit
 
 enum DragAndDropTarget: String, Hashable, CaseIterable {
     case airDrop
@@ -28,12 +29,14 @@ enum DragAndDropTarget: String, Hashable, CaseIterable {
         color.opacity(0.3)
     }
 
-    var acceptsDrop: Bool {
-        switch self {
-        case .airDrop, .tray:
-            return true
+    @MainActor
+    static let airDropImage: Image = {
+        guard let url = Bundle.main.url(forResource: "airdrop.white", withExtension: "png"),
+              let image = NSImage(contentsOf: url) else {
+            return Image(systemName: "square.and.arrow.up")
         }
-    }
+        return Image(nsImage: image)
+    }()
 
     @ViewBuilder
     func titleIcon(locale: Locale? = nil) -> some View {
@@ -50,11 +53,11 @@ enum DragAndDropTarget: String, Hashable, CaseIterable {
         }
     }
 
-    @ViewBuilder
+    @MainActor @ViewBuilder
     func icon() -> some View {
         switch self {
         case .airDrop:
-            Image("airdrop.white")
+            Self.airDropImage
                 .resizable()
                 .renderingMode(.template)
                 .foregroundStyle(color)

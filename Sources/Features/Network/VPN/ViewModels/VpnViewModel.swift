@@ -36,7 +36,8 @@ final class VpnViewModel: ObservableObject {
     private let systemSettingsMonitor: SystemSettingsVpnMonitor
     private var isInitialCheck = true
     private var connectedVPNID: String? = nil
-    private var isFetchingLocation: Bool = false
+    private var locationTask: Task<Void, Never>?
+    private var refreshID = UUID()
     private var refreshTimer: Timer?
     private var cancellables = Set<AnyCancellable>()
     
@@ -66,14 +67,14 @@ final class VpnViewModel: ObservableObject {
 
     convenience init(settings: ConnectivitySettingsStore) {
         self.init(
-            monitor: WifiMonitor(),
+            monitor: WifiMonitor(vpnOnly: true),
             settings: settings
         )
     }
 
     convenience init() {
         self.init(
-            monitor: WifiMonitor(),
+            monitor: WifiMonitor(vpnOnly: true),
             settings: ConnectivitySettingsStore(defaults: .standard)
         )
     }
@@ -85,13 +86,15 @@ final class VpnViewModel: ObservableObject {
             let nextVPNName = vpn ? (self.monitor.currentVPNName ?? "") : ""
 
             if vpn {
+                let changedConnection = !self.vpnConnected || self.vpnName != nextVPNName
                 self.vpnName = nextVPNName
                 self.lastVpnName = nextVPNName
-                if self.vpnConnected == false {
+                if changedConnection {
+                    self.clearLocation()
 
                     if let sysDate = VPNStatusFetcher.fetchActiveVPNConnectedAt() {
                         self.vpnConnectedAt = sysDate
-                    } else if self.vpnConnectedAt == nil {
+                    } else {
                         self.vpnConnectedAt = .now
                     }
                     self.refresh()
@@ -100,10 +103,11 @@ final class VpnViewModel: ObservableObject {
                 self.vpnName = ""
                 self.vpnConnectedAt = nil
                 self.vpnBundleID = nil
-                self.connectedVPNID = nil
-                self.currentIP = nil
-                self.currentCountryCode = nil
-                self.countryFlag = nil
+                if self.vpnConnected || self.connectedVPNID != nil {
+                    self.refreshID = UUID()
+                    self.isLoading = false
+                    self.clearLocation()
+                }
             }
             
             if self.isInitialCheck {
@@ -144,6 +148,8 @@ final class VpnViewModel: ObservableObject {
     }
     
     func refresh() {
+        let id = UUID()
+        refreshID = id
         isLoading = true
         let isCurrentlyConnected = self.vpnConnected
         let currentConnectedDate = self.vpnConnectedAt
@@ -211,6 +217,7 @@ final class VpnViewModel: ObservableObject {
             let finalBundleID = bundleID
             
             await MainActor.run {
+                guard self.refreshID == id else { return }
                 self.vpns = finalVPNList
                 self.isLoading = false
                 
@@ -231,61 +238,49 @@ final class VpnViewModel: ObservableObject {
                     self.vpnConnectedAt = nil
                 }
                 
+                self.vpnBundleID = finalBundleID
                 if let finalBundleID {
-                    self.vpnBundleID = finalBundleID
                     self.lastVpnBundleID = finalBundleID
                 }
                 
                 if let uuid = finalActiveUuid {
                     if self.connectedVPNID != uuid {
+                        self.clearLocation()
                         self.connectedVPNID = uuid
-                        if let finalServerAddr {
-                            self.currentIP = finalServerAddr
-                        }
-                        self.fetchLocation()
+                        self.currentIP = finalServerAddr
+                        self.fetchLocation(for: uuid)
                     } else if self.currentIP == nil, let finalServerAddr {
                         self.currentIP = finalServerAddr
                     }
                 } else {
-                    self.connectedVPNID = nil
-                    self.currentIP = nil
-                    self.currentCountryCode = nil
-                    self.countryFlag = nil
+                    self.clearLocation()
                 }
             }
         }
     }
     
-    func fetchLocation() {
-        guard !isFetchingLocation else { return }
-        isFetchingLocation = true
-        
-        Task { [weak self] in
-            defer {
-                Task { @MainActor [weak self] in
-                    self?.isFetchingLocation = false
-                }
-            }
-            
-            guard let info = await VPNLocationService.shared.fetchCurrentLocation() else {
-                return
-            }
-            
-            await MainActor.run { [weak self] in
-                guard let self = self, self.connectedVPNID != nil else { return }
-                self.currentIP = info.ip
-                self.currentCountryCode = info.countryCode
-                self.countryFlag = VPNLocationService.flag(for: info.countryCode)
-            }
+    private func clearLocation() {
+        locationTask?.cancel()
+        locationTask = nil
+        connectedVPNID = nil
+        currentIP = nil
+        currentCountryCode = nil
+        countryFlag = nil
+    }
+
+    private func fetchLocation(for id: String) {
+        locationTask = Task { [weak self] in
+            guard let info = await VPNLocationService.shared.fetchCurrentLocation(),
+                  !Task.isCancelled, let self, self.connectedVPNID == id else { return }
+            self.currentIP = info.ip
+            self.currentCountryCode = info.countryCode
+            self.countryFlag = VPNLocationService.flag(for: info.countryCode)
         }
     }
     
     func inferredFlag(for vpn: VPNConfiguration) -> String? {
-        if let flag = countryFlag {
+        if vpn.id == connectedVPNID, let flag = countryFlag {
             return flag
-        }
-        if let countryCode = currentCountryCode {
-            return VPNLocationService.flag(for: countryCode)
         }
         if let code = VPNLocationService.inferCountryCode(from: vpn.name) {
             return VPNLocationService.flag(for: code)

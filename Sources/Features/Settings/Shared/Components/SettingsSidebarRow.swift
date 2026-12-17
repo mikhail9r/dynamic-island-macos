@@ -45,19 +45,23 @@ struct SettingsSidebarRow: View {
                     .strokeBorder(.white.opacity(0.16), lineWidth: 0.5)
             }
             .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
+            .overlay(alignment: .topTrailing) {
+                if showBadge {
+                    Circle()
+                        .fill(.red)
+                        .frame(width: 7, height: 7)
+                        .offset(x: 2, y: -2)
+                }
+            }
 
             Text(title)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.9))
-                .lineLimit(1)
-
-            Spacer(minLength: 0)
-
-            if showBadge {
-                Circle()
-                    .fill(.red)
-                    .frame(width: 6, height: 6)
-            }
+                .lineLimit(2)
+                .minimumScaleFactor(0.9)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(height: 38)
         .contentShape(Rectangle())

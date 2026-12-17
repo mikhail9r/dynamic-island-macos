@@ -7,15 +7,11 @@ struct CanopyGeneralSettingsView: View {
     var body: some View {
         SettingsPageScrollView {
             HStack(spacing: 14) {
-                Image(systemName: "capsule.portrait.fill")
-                    .font(.system(size: 26, weight: .light))
-                    .foregroundStyle(.white.opacity(0.9))
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable()
+                    .interpolation(.high)
                     .frame(width: 54, height: 54)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(.white.opacity(0.20), lineWidth: 0.7)
-                    }
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Dynamic Island")
                         .font(.system(size: 18, weight: .semibold))

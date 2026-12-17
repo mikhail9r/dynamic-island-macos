@@ -216,6 +216,7 @@ final class NotchSettingsObserver {
 
         settingsViewModel.mediaAndFiles.$isDragAndDropLiveActivityEnabled
             .removeDuplicates()
+            .receive(on: RunLoop.main)
             .sink { [weak self] isEnabled in
                 guard let self else { return }
 
@@ -231,6 +232,7 @@ final class NotchSettingsObserver {
 
         settingsViewModel.mediaAndFiles.$dragAndDropActivityMode
             .removeDuplicates()
+            .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.dragAndDropHandler.refreshDragAndDropPresentation()
                 self?.dragAndDropHandler.syncFileTrayLiveActivity()
@@ -239,6 +241,7 @@ final class NotchSettingsObserver {
 
         settingsViewModel.mediaAndFiles.$isAirDropLiveActivityEnabled
             .removeDuplicates()
+            .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.dragAndDropHandler.refreshDragAndDropPresentation()
                 self?.dragAndDropHandler.syncAirDropTransferLiveActivity()
@@ -247,9 +250,11 @@ final class NotchSettingsObserver {
 
         settingsViewModel.mediaAndFiles.$isTrayLiveActivityEnabled
             .removeDuplicates()
+            .receive(on: RunLoop.main)
             .sink { [weak self] isEnabled in
                 guard let self else { return }
 
+                self.dragAndDropHandler.refreshDragAndDropPresentation()
                 if isEnabled {
                     self.dragAndDropHandler.syncFileTrayLiveActivity()
                 } else {

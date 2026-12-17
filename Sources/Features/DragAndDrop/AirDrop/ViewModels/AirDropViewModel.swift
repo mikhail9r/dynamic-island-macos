@@ -53,7 +53,7 @@ final class AirDropNotchViewModel: ObservableObject {
     func cancelTransfer(id: UUID) {
         guard var current = activeTransfer, current.id == id else { return }
         completionTask?.cancel()
-        current.status = .failed("Canceled")
+        current.status = .failed("Отменено")
         activeTransfer = current
         scheduleClear(id: id, duration: 2_000_000_000)
     }

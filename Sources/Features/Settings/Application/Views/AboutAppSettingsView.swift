@@ -1,14 +1,6 @@
 import SwiftUI
 
 struct AboutAppSettingsView: View {
-    private var currentVersion: String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
-        return "\(version)"
-    }
-    
-    private var appVersionText: String {
-        "v\(currentVersion)"
-    }
     
     var body: some View {
         SettingsPageScrollView {
@@ -17,7 +9,7 @@ struct AboutAppSettingsView: View {
         .accessibilityIdentifier("settings.about.root")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Text(appVersionText)
+                Text(AppVersionText.appVersionText)
                     .padding(.horizontal, 10)
             }
         }

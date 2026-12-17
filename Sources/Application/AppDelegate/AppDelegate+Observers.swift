@@ -117,7 +117,12 @@ extension AppDelegate {
             settingsViewModel.application.$isNotchHiddenInFullscreenEnabled.removeDuplicates(),
             settingsViewModel.application.$isDynamicIslandHiddenInFullscreenEnabled.removeDuplicates(),
             notchViewModel.$hasDisplayedContent.removeDuplicates(),
-            nowPlayingViewModel.$snapshot.map { $0?.isPlaying == true }.removeDuplicates()
+            Publishers.CombineLatest(
+                nowPlayingViewModel.$snapshot.map { $0?.isPlaying == true }.removeDuplicates(),
+                notchViewModel.$notchModel.map { $0.liveActivityContent?.id == NotchContentRegistry.Media.nowPlaying.id }.removeDuplicates()
+            )
+            .map { $0 && $1 }
+            .removeDuplicates()
         )
         .receive(on: RunLoop.main)
         .sink { [weak self] _ in

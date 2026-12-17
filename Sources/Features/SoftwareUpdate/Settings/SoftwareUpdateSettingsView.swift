@@ -3,10 +3,6 @@ import SwiftUI
 struct SoftwareUpdateSettingsView: View {
     @ObservedObject private var updater = AppUpdater.shared
     
-    private var currentVersion: String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
-        return "\(version)"
-    }
     
     var body: some View {
         SettingsPageScrollView {
@@ -19,7 +15,7 @@ struct SoftwareUpdateSettingsView: View {
         SettingsCard {
             SettingsButtonRow(
                 title: "Dynamic Island",
-                description: "Version \(currentVersion)",
+                description: "\(AppVersionText.appVersionText)",
                 imageName: "simplifiedLogo",
                 iconSize: 30,
                 color: .clear,

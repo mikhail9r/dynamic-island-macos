@@ -6,6 +6,7 @@ typealias NotchScreenMetrics = (width: CGFloat, topInset: CGFloat, notchSize: CG
 @MainActor
 final class NotchViewModel: ObservableObject, NotchCommandDispatching {
 
+    @Published private var dropPresentation: NotchContentProtocol?
     @Published private(set) var notchModel = NotchModel()
     @Published private(set) var stagedNotchHeight: CGFloat = NotchModel().baseHeight
     @Published private(set) var isExpandingLiveActivityTransition = false
@@ -92,6 +93,7 @@ final class NotchViewModel: ObservableObject, NotchCommandDispatching {
     }
 
     var presentedNotchSize: CGSize {
+        if dropPresentation != nil { return displayedBaseNotchSize }
         let size = interactiveNotchSize
         let baseHeight: CGFloat
 
@@ -503,8 +505,23 @@ final class NotchViewModel: ObservableObject, NotchCommandDispatching {
         notchModel.content == nil
     }
 
+    func setDropPresentation(_ content: NotchContentProtocol?) {
+        guard dropPresentation?.id != content?.id else { return }
+        withAnimation(.easeOut(duration: 0.16)) {
+            dropPresentation = content
+            hasDisplayedContent = hasRealDisplayedContent
+        }
+    }
+
     var displayedNotchModel: NotchModel {
-        guard isActivityPresentationHidden, !isLocked else {
+        if let dropPresentation, !isLocked {
+            var model = notchModel
+            model.temporaryNotificationContent = nil
+            model.liveActivityContent = dropPresentation
+            model.isExpanded = false
+            return model
+        }
+        guard isActivityPresentationHidden, !isLocked, notchModel.temporaryNotificationContent == nil else {
             return notchModel
         }
 

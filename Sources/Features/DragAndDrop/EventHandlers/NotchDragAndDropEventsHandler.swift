@@ -10,6 +10,7 @@ final class NotchDragAndDropEventsHandler {
     private let settingsViewModel: SettingsViewModel
     private var cancellables = Set<AnyCancellable>()
     private var registeredAirDropTransferID: UUID?
+    private var restoreTrayAfterSharing = false
 
     init(
         notchViewModel: NotchViewModel,
@@ -30,19 +31,15 @@ final class NotchDragAndDropEventsHandler {
     func handleAirDrop(_ event: AirDropEvent) {
         switch event {
         case .dragStarted:
-            guard settingsViewModel.isLiveActivityEnabled(.drop) else { return }
-            hideInactiveDragAndDropActivities()
             showDragAndDropLiveActivity()
-
         case .dragEnded, .dropped:
-            hideDragAndDropActivities()
+            notchViewModel.setDropPresentation(nil)
         }
     }
 
     func refreshDragAndDropPresentation() {
-        hideDragAndDropActivities()
         guard airDropViewModel.isDraggingFile else { return }
-        handleAirDrop(.dragStarted)
+        showDragAndDropLiveActivity()
     }
 
     func syncAirDropTransferLiveActivity() {
@@ -50,12 +47,20 @@ final class NotchDragAndDropEventsHandler {
               settingsViewModel.mediaAndFiles.isAirDropLiveActivityEnabled,
               let transfer = airDropViewModel.activeTransfer else {
             registeredAirDropTransferID = nil
+            if restoreTrayAfterSharing && settingsViewModel.mediaAndFiles.isTrayLiveActivityEnabled && !fileTrayViewModel.items.isEmpty {
+                notchViewModel.setPreferredLiveActivity(id: NotchContentRegistry.DragAndDrop.trayActive.id)
+            }
+            restoreTrayAfterSharing = false
             notchViewModel.send(.hideLiveActivity(id: NotchContentRegistry.DragAndDrop.airDropTransferActive.id))
             return
         }
 
         guard registeredAirDropTransferID != transfer.id else { return }
+        if registeredAirDropTransferID == nil {
+            restoreTrayAfterSharing = notchViewModel.notchModel.liveActivityContent?.id == NotchContentRegistry.DragAndDrop.trayActive.id
+        }
         registeredAirDropTransferID = transfer.id
+        notchViewModel.setPreferredLiveActivity(id: NotchContentRegistry.DragAndDrop.airDropTransferActive.id)
 
         notchViewModel.send(
             .showLiveActivity(
@@ -68,7 +73,7 @@ final class NotchDragAndDropEventsHandler {
     }
 
     func syncFileTrayLiveActivity(hasItems: Bool? = nil) {
-        let hasTrayItems = hasItems ?? (fileTrayViewModel.items.isEmpty == false)
+        let hasTrayItems = (hasItems ?? !fileTrayViewModel.items.isEmpty) || fileTrayViewModel.isImporting
 
         guard settingsViewModel.isLiveActivityEnabled(.drop),
               settingsViewModel.mediaAndFiles.isTrayLiveActivityEnabled,
@@ -104,7 +109,21 @@ final class NotchDragAndDropEventsHandler {
             }
             .store(in: &cancellables)
 
+        fileTrayViewModel.$isImporting
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] importing in
+                guard let self else { return }
+                if importing && self.settingsViewModel.mediaAndFiles.isTrayLiveActivityEnabled {
+                    self.notchViewModel.setPreferredLiveActivity(id: NotchContentRegistry.DragAndDrop.trayActive.id)
+                }
+                self.syncFileTrayLiveActivity()
+            }
+            .store(in: &cancellables)
+
         self.airDropViewModel.$activeTransfer
+            .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.syncAirDropTransferLiveActivity()
             }
@@ -112,93 +131,24 @@ final class NotchDragAndDropEventsHandler {
     }
 
     private func showDragAndDropLiveActivity() {
-        let isAirDropEnabled = settingsViewModel.mediaAndFiles.isAirDropLiveActivityEnabled
-        let isTrayEnabled = settingsViewModel.mediaAndFiles.isTrayLiveActivityEnabled
-
-        switch settingsViewModel.mediaAndFiles.dragAndDropActivityMode {
+        let content: NotchContentProtocol? = switch settingsViewModel.mediaAndFiles.enabledDropMode {
         case .airDrop:
-            guard isAirDropEnabled else { return }
-            notchViewModel.send(
-                .showLiveActivity(
-                    AirDropNotchContent(
-                        airDropViewModel: airDropViewModel,
-                        settingsViewModel: settingsViewModel
-                    )
-                )
-            )
-
+            AirDropNotchContent(airDropViewModel: airDropViewModel, settingsViewModel: settingsViewModel)
         case .tray:
-            guard isTrayEnabled else { return }
-            notchViewModel.send(
-                .showLiveActivity(
-                    TrayNotchContent(
-                        airDropViewModel: airDropViewModel,
-                        settingsViewModel: settingsViewModel
-                    )
-                )
-            )
-
+            TrayNotchContent(airDropViewModel: airDropViewModel, settingsViewModel: settingsViewModel)
         case .combined:
-            if isAirDropEnabled && isTrayEnabled {
-                notchViewModel.send(
-                    .showLiveActivity(
-                        DragAndDropCombinedNotchContent(
-                            airDropViewModel: airDropViewModel,
-                            settingsViewModel: settingsViewModel
-                        )
-                    )
-                )
-            } else if isAirDropEnabled {
-                notchViewModel.send(
-                    .showLiveActivity(
-                        AirDropNotchContent(
-                            airDropViewModel: airDropViewModel,
-                            settingsViewModel: settingsViewModel
-                        )
-                    )
-                )
-            } else if isTrayEnabled {
-                notchViewModel.send(
-                    .showLiveActivity(
-                        TrayNotchContent(
-                            airDropViewModel: airDropViewModel,
-                            settingsViewModel: settingsViewModel
-                        )
-                    )
-                )
-            }
+            DragAndDropCombinedNotchContent(airDropViewModel: airDropViewModel, settingsViewModel: settingsViewModel)
+        case nil:
+            nil
         }
-    }
-
-    func hideDragAndDropActivities() {
-        NotchContentRegistry.DragAndDrop.liveActivityIDs.forEach { id in
-            notchViewModel.send(.hideLiveActivity(id: id))
-        }
+        notchViewModel.setDropPresentation(content)
     }
 
     func hideAllDragAndDropActivities() {
-        hideDragAndDropActivities()
+        notchViewModel.setDropPresentation(nil)
         notchViewModel.send(.hideLiveActivity(id: NotchContentRegistry.DragAndDrop.trayActive.id))
         notchViewModel.send(.hideLiveActivity(id: NotchContentRegistry.DragAndDrop.airDropTransferActive.id))
         registeredAirDropTransferID = nil
-    }
-
-    private func hideInactiveDragAndDropActivities() {
-        let activeID: String
-
-        switch settingsViewModel.mediaAndFiles.dragAndDropActivityMode {
-        case .airDrop:
-            activeID = NotchContentRegistry.DragAndDrop.airDrop.id
-        case .tray:
-            activeID = NotchContentRegistry.DragAndDrop.tray.id
-        case .combined:
-            activeID = NotchContentRegistry.DragAndDrop.combined.id
-        }
-
-        NotchContentRegistry.DragAndDrop.liveActivityIDs
-            .filter { $0 != activeID }
-            .forEach { id in
-                notchViewModel.send(.hideLiveActivity(id: id))
-            }
+        restoreTrayAfterSharing = false
     }
 }

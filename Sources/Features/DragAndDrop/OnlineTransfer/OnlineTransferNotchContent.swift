@@ -10,11 +10,11 @@ struct OnlineTransferNotchContent: NotchContentProtocol {
     var strokeColor: Color { .blue.opacity(0.35) }
 
     func compactSize(baseWidth: CGFloat, baseHeight: CGFloat) -> CGSize {
-        CGSize(width: baseWidth + 100, height: baseHeight)
+        CGSize(width: baseWidth + 120, height: baseHeight)
     }
 
     func expandedSize(baseWidth: CGFloat, baseHeight: CGFloat) -> CGSize {
-        CGSize(width: baseWidth + 240, height: baseHeight + 110)
+        CGSize(width: baseWidth + 240, height: baseHeight + 130)
     }
 
     @MainActor
@@ -22,10 +22,14 @@ struct OnlineTransferNotchContent: NotchContentProtocol {
         AnyView(HStack(spacing: 8) {
             Image(systemName: "arrow.down.doc.fill")
                 .foregroundStyle(.blue)
-            Text("Входящий файл")
+            Spacer(minLength: 0)
+            Text("Файл")
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
-        }.foregroundStyle(.white))
+        }
+        .padding(.horizontal, 14)
+        .foregroundStyle(.white)
+        .accessibilityLabel("Входящий файл"))
     }
 
     @MainActor
@@ -45,6 +49,9 @@ struct OnlineTransferNotchContent: NotchContentProtocol {
                 Button("Принять") { transfer.acceptPendingFile() }
                     .buttonStyle(.borderedProminent)
             }
-        }.padding(18))
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 16)
+        .frame(maxHeight: .infinity, alignment: .bottom))
     }
 }

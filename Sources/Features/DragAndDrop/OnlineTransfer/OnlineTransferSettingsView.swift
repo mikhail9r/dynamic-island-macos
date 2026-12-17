@@ -24,6 +24,7 @@ struct OnlineTransferSettingsView: View {
                         Button("Создать код") {
                             Task { await transfer.startReceiving(serverAddress: serverAddress) }
                         }
+                        .disabled(transfer.isBusy || transfer.pendingFileName != nil)
                     } else {
                         Button("Остановить") { transfer.stopReceiving() }
                     }
@@ -38,8 +39,11 @@ struct OnlineTransferSettingsView: View {
                 Divider()
                 HStack {
                     Label("Отправить файл", systemImage: "arrow.up.doc")
+                        .fixedSize()
                     Spacer()
                     Button(selectedFile?.lastPathComponent ?? "Выбрать файл") { chooseFile() }
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
                 HStack {
                     TextField("Шестизначный код получателя", text: $recipientCode)
@@ -48,12 +52,13 @@ struct OnlineTransferSettingsView: View {
                         guard let selectedFile else { return }
                         Task { await transfer.send(fileURL: selectedFile, code: recipientCode, serverAddress: serverAddress) }
                     }
-                    .disabled(selectedFile == nil || recipientCode.count != 6 || transfer.isBusy)
+                    .disabled(selectedFile == nil || !OnlineTransferService.isValidCode(recipientCode) || transfer.isBusy)
                 }
                 if let pendingFileName = transfer.pendingFileName {
                     HStack {
                         Label(pendingFileName, systemImage: "doc")
                             .lineLimit(1)
+                            .truncationMode(.middle)
                         Spacer()
                         Button("Отклонить") { transfer.declinePendingFile() }
                         Button("Принять") { transfer.acceptPendingFile() }

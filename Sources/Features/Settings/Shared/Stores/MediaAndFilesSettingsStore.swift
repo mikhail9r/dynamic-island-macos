@@ -58,8 +58,15 @@ final class MediaAndFilesSettingsStore: SettingsStoreBase {
     @StoredDefault(key: GeneralSettingsStorage.Keys.fileTrayRemoveButtonHidden, defaultValue: false)
     var isFileTrayRemoveButtonHidden: Bool
 
-    @StoredDefault(key: GeneralSettingsStorage.Keys.dragAndDropActivityMode, defaultValue: .airDrop)
+    @StoredDefault(key: GeneralSettingsStorage.Keys.dragAndDropActivityMode, defaultValue: .combined)
     var dragAndDropActivityMode: DragAndDropActivityMode
+
+    var enabledDropMode: DragAndDropActivityMode? {
+        guard isDragAndDropLiveActivityEnabled else { return nil }
+        return dragAndDropActivityMode.enabledMode(
+            airDrop: isAirDropLiveActivityEnabled, tray: isTrayLiveActivityEnabled
+        )
+    }
 
     @StoredDefault(key: GeneralSettingsStorage.Keys.timerLiveActivityEnabled, defaultValue: true)
     var isTimerLiveActivityEnabled: Bool
@@ -107,7 +114,7 @@ final class MediaAndFilesSettingsStore: SettingsStoreBase {
     func resetDragAndDrop() {
         isDragAndDropLiveActivityEnabled = defaultBool(for: GeneralSettingsStorage.Keys.dragAndDropLiveActivityEnabled)
         isAirDropLiveActivityEnabled = defaultBool(for: GeneralSettingsStorage.Keys.airDropLiveActivityEnabled)
-        dragAndDropActivityMode = .airDrop
+        dragAndDropActivityMode = .combined
         resetFileTray()
     }
 

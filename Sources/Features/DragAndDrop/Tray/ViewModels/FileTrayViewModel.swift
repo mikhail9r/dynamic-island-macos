@@ -111,6 +111,9 @@ private struct FileTrayStoredItem: Codable {
 
 @MainActor
 final class FileTrayViewModel: ObservableObject {
+    @Published private(set) var isImporting = false
+    private var pendingImports = 0
+    var onShare: (([URL]) -> Void)?
     @Published var selectedItemIDs: Set<FileTrayItem.ID> = []
     @Published private(set) var items: [FileTrayItem] = []
 
@@ -120,7 +123,6 @@ final class FileTrayViewModel: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         restorePersistedItems()
-        FileTrayStorage.removeUntrackedItems(keeping: items.map(\.url))
     }
 
     var onItemsChange: (([FileTrayItem]) -> Void)? {
@@ -166,16 +168,24 @@ final class FileTrayViewModel: ObservableObject {
         updateItems(items + newItems)
     }
 
-    func add(_ urls: [URL], mode: FileTrayUsageMode) throws {
-        switch mode {
-        case .copy:
-            let importedURLs = try FileTrayStorage.importItems(from: urls, moveOriginals: false)
-            add(importedURLs, removalPolicy: .deleteCopy)
-
-        case .moveOriginals:
-            let importedURLs = try FileTrayStorage.importItems(from: urls, moveOriginals: true)
-            add(importedURLs, removalPolicy: .trashMovedOriginal)
+    func add(_ urls: [URL], mode: FileTrayUsageMode) async throws {
+        guard !urls.isEmpty else { return }
+        pendingImports += 1
+        if pendingImports == 1 { isImporting = true }
+        defer {
+            pendingImports -= 1
+            if pendingImports == 0 { isImporting = false }
         }
+        let move = mode == .moveOriginals
+        let results = try await FileTrayStorage.importItems(from: urls, moveOriginals: move)
+        add(results.compactMap { try? $0.get() }, removalPolicy: move ? .trashMovedOriginal : .deleteCopy)
+        for case .failure(let error) in results { throw error }
+    }
+
+    func shareSelection() {
+        let selection = items.count == 1 ? items : selectedItems
+        guard !selection.isEmpty else { return }
+        onShare?(selection.map(\.url))
     }
 
     func toggleSelection(for item: FileTrayItem) {
@@ -312,38 +322,13 @@ final class FileTrayViewModel: ObservableObject {
     }
 }
 
-private enum FileTrayStorage {
+nonisolated private enum FileTrayStorage {
+    private static let importQueue = DispatchQueue(label: "dev.kett.dynamicisland.tray.import", qos: .userInitiated)
+
     static var rootURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Dynamic Island", isDirectory: true)
             .appendingPathComponent("FileTray", isDirectory: true)
-    }
-
-    static func removeUntrackedItems(keeping keptURLs: [URL]) {
-        let root = rootURL.standardizedFileURL.resolvingSymlinksInPath()
-        let keptPaths = Set(
-            keptURLs.map {
-                $0.standardizedFileURL.resolvingSymlinksInPath().path
-            }
-        )
-
-        guard let storedURLs = try? FileManager.default.contentsOfDirectory(
-            at: root,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else {
-            return
-        }
-
-        for storedURL in storedURLs {
-            let storedPath = storedURL.standardizedFileURL.resolvingSymlinksInPath().path
-
-            guard keptPaths.contains(storedPath) == false else {
-                continue
-            }
-
-            deleteIfStoredInTray(storedURL)
-        }
     }
 
     static func deleteIfStoredInTray(_ url: URL) {
@@ -384,23 +369,37 @@ private enum FileTrayStorage {
         return fileURL
     }
 
-    static func importItems(from urls: [URL], moveOriginals: Bool) throws -> [URL] {
-        try FileManager.default.createDirectory(
-            at: rootURL,
-            withIntermediateDirectories: true
-        )
-
-        return try urls.map { sourceURL in
-            let standardizedURL = sourceURL.standardizedFileURL
-            let destinationURL = uniqueDestinationURL(for: standardizedURL, in: rootURL)
-
-            if moveOriginals {
-                try FileManager.default.moveItem(at: standardizedURL, to: destinationURL)
-            } else {
-                try FileManager.default.copyItem(at: standardizedURL, to: destinationURL)
+    static func importItems(from urls: [URL], moveOriginals: Bool) async throws -> [Result<URL, Error>] {
+        try await withCheckedThrowingContinuation { continuation in
+            importQueue.async {
+                let folder = rootURL
+                let manager = FileManager.default
+                do {
+                    try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                let storage = folder.resolvingSymlinksInPath().standardizedFileURL.path
+                let results = urls.map { url in
+                    Result<URL, Error> {
+                        let source = url.standardizedFileURL
+                        let path = source.resolvingSymlinksInPath().path
+                        guard source.isFileURL, path != "/", path != storage,
+                              !storage.hasPrefix(path + "/"), !path.hasPrefix(storage + "/") else {
+                            throw CocoaError(.fileWriteInvalidFileName)
+                        }
+                        let destination = uniqueDestinationURL(for: source, in: folder)
+                        if moveOriginals {
+                            try manager.moveItem(at: source, to: destination)
+                        } else {
+                            try manager.copyItem(at: source, to: destination)
+                        }
+                        return destination
+                    }
+                }
+                continuation.resume(returning: results)
             }
-
-            return destinationURL
         }
     }
 

@@ -29,7 +29,7 @@ struct AirDropActiveNotchView: View {
                 .opacity(isPulsing ? 1.2 : 0.7)
                 .frame(width: 25, height: 25)
             
-            Image("airdrop.white")
+            DragAndDropTarget.airDropImage
                 .resizable()
                 .renderingMode(.template)
                 .foregroundStyle(Color.blue)
@@ -46,8 +46,7 @@ struct AirDropActiveNotchView: View {
                     progress: transfer.progress,
                     size: 20,
                     lineWidth: 2.5,
-                    ringColor: .blue,
-                    stopSquareSize: 7
+                    ringColor: .blue
                 )
                 .padding(.trailing, 2)
                 

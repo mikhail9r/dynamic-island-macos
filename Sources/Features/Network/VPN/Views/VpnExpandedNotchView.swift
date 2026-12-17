@@ -69,7 +69,7 @@ struct VpnExpandedNotchView: View {
     
     @ViewBuilder
     private func logoOrFlag(for vpn: VPNConfiguration) -> some View {
-        if let flag = viewModel.countryFlag ?? viewModel.inferredFlag(for: vpn) {
+        if let flag = viewModel.inferredFlag(for: vpn) {
             Text(flag)
                 .font(.system(size: 50))
         } else {

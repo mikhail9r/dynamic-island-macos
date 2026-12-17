@@ -85,9 +85,11 @@ final class ScreenRecordingResultViewModel: ObservableObject {
     }
 
     func dismiss() {
+        let dismissedID = activeResult?.id
         onResultDismissed?()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard self?.activeResult?.id == dismissedID else { return }
             self?.activeResult = nil
         }
     }

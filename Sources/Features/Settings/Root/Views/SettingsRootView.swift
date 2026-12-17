@@ -132,6 +132,14 @@ struct SettingsRootView: View {
                     TextField("Поиск", text: $settingsSearch)
                         .textFieldStyle(.plain)
                         .foregroundStyle(.white)
+                    if !settingsSearch.isEmpty {
+                        Button("Очистить поиск", systemImage: "xmark.circle.fill") {
+                            settingsSearch = ""
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                    }
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 36)
@@ -148,7 +156,15 @@ struct SettingsRootView: View {
                         sidebarGroup(title: "МУЗЫКА", sections: matchingSections(in: [.nowPlaying, .lockScreen]))
                         sidebarGroup(title: "ОСТРОВ", sections: matchingSections(in: [.hud, .battery, .focus, .bluetooth]))
                         sidebarGroup(title: "ДОПОЛНИТЕЛЬНО", sections: matchingSections(in: [.drop, .faceID]))
-                        if !secondarySettingsSections.isEmpty {
+                        if !searchQuery.isEmpty {
+                            sidebarGroup(title: "ОСТАЛЬНОЕ", sections: matchingSections(in: secondarySettingsSections))
+                            if matchingSections(in: viewModel.sections).isEmpty {
+                                Text("Ничего не найдено")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                            }
+                        } else if !secondarySettingsSections.isEmpty {
                             Button {
                                 showsAdditionalSections.toggle()
                             } label: {
@@ -164,7 +180,7 @@ struct SettingsRootView: View {
                                 .frame(height: 32)
                             }
                             .buttonStyle(.plain)
-                            if showsAdditionalSections || !settingsSearch.isEmpty {
+                            if showsAdditionalSections {
                                 sidebarGroup(title: nil, sections: secondarySettingsSections)
                             }
                         }
@@ -336,13 +352,27 @@ struct SettingsRootView: View {
 
     private var secondarySettingsSections: [SettingsRootViewModel.Section] {
         let main: [SettingsRootViewModel.Section] = [.general, .nowPlaying, .lockScreen, .hud, .battery, .focus, .bluetooth, .drop, .faceID]
-        return matchingSections(in: viewModel.sections.filter { !main.contains($0) })
+        return viewModel.sections.filter { !main.contains($0) }
+    }
+
+    private var searchQuery: String {
+        settingsSearch.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func matchingSections(in sections: [SettingsRootViewModel.Section]) -> [SettingsRootViewModel.Section] {
-        let query = settingsSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = searchQuery
         guard !query.isEmpty else { return sections }
-        return sections.filter { sidebarTitle(for: $0).localizedCaseInsensitiveContains(query) }
+        return sections.filter { section in
+            let keywords: String = switch section {
+            case .nowPlaying: "Музыка Яндекс Spotify Apple Music"
+            case .bluetooth: "Bluetooth"
+            case .drop: "AirDrop передача файлов"
+            default: ""
+            }
+            return sidebarTitle(for: section).localizedCaseInsensitiveContains(query)
+                || keywords.localizedCaseInsensitiveContains(query)
+                || section.localizedTitle(locale: settingsViewModel.application.appLanguage.locale).localizedCaseInsensitiveContains(query)
+        }
     }
 
     @ViewBuilder
@@ -383,6 +413,7 @@ struct SettingsRootView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(selectedSection == section ? .isSelected : [])
                     .accessibilityIdentifier(section.accessibilityIdentifier)
                 }
             }
@@ -425,6 +456,12 @@ struct SettingsRootView: View {
 
     private func applySelection(_ section: SettingsRootViewModel.Section, origin: SelectionChangeOrigin) {
         navigationPath.removeAll()
+        if secondarySettingsSections.contains(section) {
+            showsAdditionalSections = true
+        }
+        if !searchQuery.isEmpty && matchingSections(in: [section]).isEmpty {
+            settingsSearch = ""
+        }
         switch origin {
         case .sidebar:
             guard selectedSection != section ||

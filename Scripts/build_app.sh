@@ -2,6 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+VERSION="1.1.0"
 export CLANG_MODULE_CACHE_PATH="$ROOT/.modcache" SWIFT_MODULECACHE_PATH="$ROOT/.modcache" TMPDIR="$ROOT/.tmp" SWIFTPM_CACHE_ROOT="$ROOT/.swiftpm-cache"
 mkdir -p .modcache .tmp .swiftpm-cache
 
@@ -25,8 +26,8 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key><string>Dynamic Island</string>
     <key>CFBundleExecutable</key><string>Dynamic Island</string>
     <key>CFBundleIdentifier</key><string>dev.kett.dynamicisland</string>
-    <key>CFBundleVersion</key><string>1.0.0</string>
-    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>15.6</string>
     <key>LSUIElement</key><true/>

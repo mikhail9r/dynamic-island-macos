@@ -47,7 +47,6 @@ final class NowPlayingViewModel: ObservableObject {
     private var recentPlaybackToggleTargetIsPlaying: Bool?
     private var recentPlaybackToggleDate: Date?
     private let playbackToggleGracePeriodDuration: TimeInterval = 0.8
-    private var lastValidFilteredSnapshot: NowPlayingSnapshot?
     #if DEBUG
     private var isShowingDebugPreviewSnapshot = false
     #endif
@@ -128,7 +127,6 @@ final class NowPlayingViewModel: ObservableObject {
         cancelLyricsLookup()
         latestServiceSnapshot = nil
         currentPlaybackSource = nil
-        lastValidFilteredSnapshot = nil
         recentPlaybackToggleTargetIsPlaying = nil
         recentPlaybackToggleDate = nil
         apply(snapshot: nil)
@@ -138,7 +136,6 @@ final class NowPlayingViewModel: ObservableObject {
         guard self.sourceFilter != sourceFilter else { return }
 
         self.sourceFilter = sourceFilter
-        lastValidFilteredSnapshot = nil
 
         #if DEBUG
         guard !isShowingDebugPreviewSnapshot else { return }
@@ -150,7 +147,6 @@ final class NowPlayingViewModel: ObservableObject {
     func updateBrowserVideoEnabled(_ isEnabled: Bool) {
         guard isBrowserVideoEnabled != isEnabled else { return }
         isBrowserVideoEnabled = isEnabled
-        lastValidFilteredSnapshot = nil
         refreshVisibleSnapshotForCurrentSourceFilter()
     }
 
@@ -414,6 +410,10 @@ private extension NowPlayingViewModel {
             return
         }
 
+        if let snapshot, snapshot.favoriteTrackKey != self.snapshot?.favoriteTrackKey
+            || snapshot.playbackSource?.preferredBundleIdentifier != self.snapshot?.playbackSource?.preferredBundleIdentifier {
+            resetPlaybackOverrides()
+        }
         var resolvedSnapshot = snapshot
 
         if let serviceSnapshot = snapshot,
@@ -464,6 +464,13 @@ private extension NowPlayingViewModel {
         }
     }
 
+    func resetPlaybackOverrides() {
+        recentSeekTargetTime = nil
+        recentSeekDate = nil
+        recentPlaybackToggleTargetIsPlaying = nil
+        recentPlaybackToggleDate = nil
+    }
+
     var storedFavoriteTrackKeys: Set<String> {
         Set(favoritesStore.stringArray(forKey: Self.favoriteTrackKeysStorageKey) ?? [])
     }
@@ -488,10 +495,7 @@ private extension NowPlayingViewModel {
 
         if previousTrackKey != newTrackKey {
             cancelPendingArtworkPresentation()
-            recentSeekTargetTime = nil
-            recentSeekDate = nil
-            recentPlaybackToggleTargetIsPlaying = nil
-            recentPlaybackToggleDate = nil
+            resetPlaybackOverrides()
         }
 
         if previousLyricsKey != newLyricsKey {
@@ -553,26 +557,14 @@ private extension NowPlayingViewModel {
     func applyServiceSnapshotIfAllowed(_ serviceSnapshot: NowPlayingSnapshot) {
         cancelPendingSessionEnd()
 
-        guard NowPlayingMediaPolicy.allows(serviceSnapshot, browserVideoEnabled: isBrowserVideoEnabled) else {
-            lastValidFilteredSnapshot = nil
+        guard NowPlayingMediaPolicy.allows(serviceSnapshot, browserVideoEnabled: isBrowserVideoEnabled),
+              sourceFilter.allows(serviceSnapshot) else {
             cancelPendingArtworkPresentation()
             apply(snapshot: nil)
             return
         }
 
-        if sourceFilter.allows(serviceSnapshot.playbackSource) {
-            lastValidFilteredSnapshot = serviceSnapshot
-            apply(snapshot: serviceSnapshot)
-        } else {
-            if let lastValidFilteredSnapshot,
-               sourceFilter.allows(lastValidFilteredSnapshot.playbackSource),
-               lastValidFilteredSnapshot.hasVisibleMetadata {
-                apply(snapshot: lastValidFilteredSnapshot)
-            } else {
-                cancelPendingArtworkPresentation()
-                apply(snapshot: nil)
-            }
-        }
+        apply(snapshot: serviceSnapshot)
     }
 
     func refreshVisibleSnapshotForCurrentSourceFilter() {
@@ -653,7 +645,6 @@ private extension NowPlayingViewModel {
         let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingSessionEndWorkItem = nil
-            self.lastValidFilteredSnapshot = nil
             self.cancelPendingArtworkPresentation()
             self.apply(snapshot: nil)
         }

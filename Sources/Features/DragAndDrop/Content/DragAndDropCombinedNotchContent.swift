@@ -26,7 +26,7 @@ struct DragAndDropCombinedNotchContent: NotchContentProtocol, DynamicIslandCusto
     }
 
     func compactSize(baseWidth: CGFloat, baseHeight: CGFloat) -> CGSize {
-        return .init(width: baseWidth + 200, height: baseHeight + 110)
+        DragAndDropActivityMode.combined.dropSize(baseWidth: baseWidth, baseHeight: baseHeight)
     }
     
     func dynamicIslandCornerRadius(baseHeight: CGFloat) -> CGFloat {

@@ -54,6 +54,7 @@ final class OnlineTransferService: ObservableObject {
     private var pendingFile: OnlineFileEnvelope?
     private var recipientToken: String?
     private var receiveTask: Task<Void, Never>?
+    private var registrationID: UUID?
     private var relayURL: URL?
     private let maxFileSize = 16 * 1024 * 1024
     private let downloadDirectory: URL?
@@ -62,13 +63,23 @@ final class OnlineTransferService: ObservableObject {
         self.downloadDirectory = downloadDirectory
     }
 
+    static func isValidCode(_ code: String) -> Bool {
+        let digits = code.trimmingCharacters(in: .whitespacesAndNewlines).utf8
+        return digits.count == 6 && digits.allSatisfy { (48...57).contains($0) }
+    }
+
     func startReceiving(serverAddress: String) async {
-        receiveTask?.cancel()
-        receivingCode = nil
+        guard !isBusy, pendingFile == nil, receivingCode == nil else { return }
+        let id = UUID()
+        registrationID = id
         receivedFileURL = nil
-        pendingFile = nil
-        pendingFileName = nil
         isBusy = true
+        defer {
+            if registrationID == id {
+                registrationID = nil
+                isBusy = false
+            }
+        }
         status = "Создаю код…"
         do {
             let baseURL = try validatedServerURL(serverAddress)
@@ -76,24 +87,30 @@ final class OnlineTransferService: ObservableObject {
             let publicKey = key.publicKey.rawRepresentation.base64EncodedString()
             let body = try JSONSerialization.data(withJSONObject: ["recipientPublicKey": publicKey])
             let (response, _) = try await request(url: baseURL.appendingPathComponent("sessions"), method: "POST", body: body)
+            guard registrationID == id else { return }
+            try Task.checkCancellation()
             let registration = try JSONDecoder().decode(OnlineSessionRegistration.self, from: response)
-            guard registration.code.count == 6 else { throw OnlineTransferError.unexpectedResponse }
+            guard registration.code.utf8.count == 6, Self.isValidCode(registration.code),
+                  !registration.recipientToken.isEmpty else { throw OnlineTransferError.unexpectedResponse }
             receiverKey = key
             recipientToken = registration.recipientToken
             relayURL = baseURL
             receivingCode = registration.code
             status = "Ожидаю файл по коду \(registration.code)"
-            isBusy = false
             receiveTask = Task { [weak self] in
                 await self?.pollForTransfer()
             }
         } catch {
+            guard registrationID == id else { return }
             status = error.localizedDescription
-            isBusy = false
         }
     }
 
     func stopReceiving() {
+        if registrationID != nil {
+            registrationID = nil
+            isBusy = false
+        }
         receiveTask?.cancel()
         receiveTask = nil
         receiverKey = nil
@@ -103,12 +120,13 @@ final class OnlineTransferService: ObservableObject {
     }
 
     func send(fileURL: URL, code: String, serverAddress: String) async {
+        guard !isBusy else { return }
         isBusy = true
         status = "Шифрую файл…"
         do {
             let baseURL = try validatedServerURL(serverAddress)
             let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard code.count == 6, code.allSatisfy(\.isNumber) else { throw OnlineTransferError.invalidCode }
+            guard Self.isValidCode(code) else { throw OnlineTransferError.invalidCode }
             let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
             guard ((attributes[.size] as? NSNumber)?.intValue ?? 0) <= maxFileSize else {
                 throw OnlineTransferError.fileTooLarge
@@ -151,6 +169,7 @@ final class OnlineTransferService: ObservableObject {
         while !Task.isCancelled {
             do {
                 let (data, _) = try await request(url: url, method: "GET", token: token)
+                try Task.checkCancellation()
                 if let waiting = try? JSONSerialization.jsonObject(with: data) as? [String: String],
                    waiting["status"] == "waiting" {
                     try await Task.sleep(for: .seconds(2))
@@ -166,8 +185,10 @@ final class OnlineTransferService: ObservableObject {
                 let sealedBox = try AES.GCM.SealedBox(combined: sealedData)
                 let plaintext = try AES.GCM.open(sealedBox, using: deriveKey(secret: secret, code: code))
                 let file = try JSONDecoder().decode(OnlineFileEnvelope.self, from: plaintext)
-                let safeName = URL(fileURLWithPath: file.fileName).lastPathComponent
-                guard safeName != ".", safeName != "..", !safeName.isEmpty else {
+                guard file.contents.count <= maxFileSize else { throw OnlineTransferError.fileTooLarge }
+                let safeName = file.fileName
+                guard safeName != ".", safeName != "..", !safeName.isEmpty,
+                      !safeName.contains("/"), !safeName.contains("\0") else {
                     throw OnlineTransferError.unexpectedResponse
                 }
                 pendingFile = file
@@ -177,9 +198,8 @@ final class OnlineTransferService: ObservableObject {
                 recipientToken = nil
                 receiverKey = nil
                 return
-            } catch is CancellationError {
-                return
             } catch {
+                guard !Task.isCancelled else { return }
                 status = error.localizedDescription
                 receivingCode = nil
                 recipientToken = nil
@@ -192,18 +212,24 @@ final class OnlineTransferService: ObservableObject {
     func acceptPendingFile() {
         guard let file = pendingFile, let safeName = pendingFileName else { return }
         do {
-            let downloads = downloadDirectory ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("Island", isDirectory: true)
+            let downloads = try downloadDirectory ?? FileManager.default.url(
+                for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+            ).appendingPathComponent("Island", isDirectory: true)
             try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
-            let destination = downloads.appendingPathComponent(UUID().uuidString + "-" + safeName)
-            try file.contents.write(to: destination, options: .atomic)
+            var destination = downloads.appendingPathComponent(safeName)
+            if FileManager.default.fileExists(atPath: destination.path) || safeName.hasPrefix(".") {
+                let subdirectory = downloads.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try FileManager.default.createDirectory(at: subdirectory, withIntermediateDirectories: false)
+                destination = subdirectory.appendingPathComponent(safeName)
+            }
+            try file.contents.write(to: destination, options: .withoutOverwriting)
             receivedFileURL = destination
+            pendingFile = nil
+            pendingFileName = nil
             status = "Получен файл: \(safeName)"
         } catch {
             status = error.localizedDescription
         }
-        pendingFile = nil
-        pendingFileName = nil
     }
 
     func declinePendingFile() {

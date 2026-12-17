@@ -22,7 +22,7 @@ struct TrayDropZoneContent: View {
     let isTargeted: Bool
     
     private var fillColor: Color {
-        isTargeted ? Color.white.opacity(0.3) : Color.white.opacity(0)
+        isTargeted ? Color.white.opacity(0.23) : Color.white.opacity(0.06)
     }
     
     private var strokeColor: Color {
@@ -42,15 +42,10 @@ struct TrayDropZoneContent: View {
                 )
             )
             .overlay {
-                HStack {
-                    VStack(spacing: 4) {
-                        DragAndDropTarget.tray.icon()
-                        DragAndDropTarget.tray.titleIcon()
-                    }
-                    
-                    Spacer()
+                VStack(spacing: 6) {
+                    DragAndDropTarget.tray.icon()
+                    DragAndDropTarget.tray.titleIcon()
                 }
-                .padding(.leading)
             }
     }
 }
